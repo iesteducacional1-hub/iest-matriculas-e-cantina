@@ -1,0 +1,6 @@
+{
+  "name": "IEST — Portal de Matrículas & Cantina Digital",
+  "description": "Plataforma integrada de Gestão de Matrículas Online, Cantina Digital com Controle de Produção e Estoque em Tempo Real, Pagamentos via Mercado Pago (Pix e Cartão) e Painéis Administrativos para o IEST.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
