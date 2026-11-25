@@ -36,6 +36,8 @@ Preencha as variáveis no `.env`:
 - `enrollments`
 - `orders`
 - `stock_logs`
+- `notifications`
+- `operational_config`
 
 ## Scripts Disponíveis
 

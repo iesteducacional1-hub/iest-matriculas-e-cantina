@@ -1,23 +1,24 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Lock, ShieldCheck, ChefHat, Eye, EyeOff, AlertCircle } from 'lucide-react';
-import { IEST_LOGO_IMAGE } from '../context/IestStoreContext';
 
 interface PortalPasswordModalProps {
   portalType: 'diretor' | 'cozinha';
-  onSuccess: () => void;
+  onSuccess: (token: string) => void;
   onCancel: () => void;
-  expectedPassword: string;
 }
 
 export const PortalPasswordModal: React.FC<PortalPasswordModalProps> = ({
   portalType,
   onSuccess,
   onCancel,
-  expectedPassword,
 }) => {
   const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [needsSetup, setNeedsSetup] = useState<boolean>(false);
+  const [loadingStatus, setLoadingStatus] = useState<boolean>(true);
+  const [submitting, setSubmitting] = useState<boolean>(false);
 
   const isDirector = portalType === 'diretor';
   const portalTitle = isDirector ? 'Gabinete da Direção' : 'Cozinha & Cantina';
@@ -25,17 +26,82 @@ export const PortalPasswordModal: React.FC<PortalPasswordModalProps> = ({
     ? 'Área restrita ao Diretor para análise, aprovação de matrículas e regulação de vagas.'
     : 'Área restrita aos Cozinheiros para atualização de cardápio, produção e preparo de pedidos.';
 
-  const handleSubmit = (e: React.FormEvent) => {
+  useEffect(() => {
+    let active = true;
+    setLoadingStatus(true);
+    fetch('/api/staff/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        const info = isDirector ? data.diretor : data.cozinha;
+        setNeedsSetup(Boolean(info?.needsSetup));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingStatus(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isDirector]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (passwordInput === expectedPassword) {
-      setErrorMsg(null);
-      onSuccess();
-    } else {
-      setErrorMsg(
-        isDirector
-          ? 'Senha do Diretor incorreta. Digite a senha cadastrada (padrão inicial: diretor123).'
-          : 'Senha da Cozinha incorreta. Digite a senha cadastrada (padrão inicial: cozinha123).'
-      );
+    setErrorMsg(null);
+
+    if (needsSetup) {
+      if (passwordInput.trim().length < 6) {
+        setErrorMsg('A senha inicial deve ter no mínimo 6 caracteres.');
+        return;
+      }
+      if (passwordInput !== confirmPasswordInput) {
+        setErrorMsg('A confirmação não coincide com a senha digitada.');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await fetch('/api/staff/claim', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ portalType, password: passwordInput.trim() }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.token) {
+          setErrorMsg(data.error || 'Não foi possível definir a senha inicial.');
+          if (res.status === 409) {
+            setNeedsSetup(false);
+          }
+          return;
+        }
+        onSuccess(data.token);
+      } catch {
+        setErrorMsg('Erro de comunicação com o servidor.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/staff/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ portalType, password: passwordInput.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.token) {
+        if (data.needsSetup) {
+          setNeedsSetup(true);
+        }
+        setErrorMsg(data.error || 'Senha incorreta. Verifique e tente novamente.');
+        return;
+      }
+      onSuccess(data.token);
+    } catch {
+      setErrorMsg('Erro de comunicação com o servidor.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -64,13 +130,15 @@ export const PortalPasswordModal: React.FC<PortalPasswordModalProps> = ({
 
           <div>
             <div className="text-[11px] font-bold uppercase tracking-wider text-burgundy-900">
-              Acesso Protegido por Senha
+              {needsSetup ? 'Configuração Inicial Segura' : 'Acesso Protegido por Senha'}
             </div>
             <h2 className="text-xl font-display font-bold text-stone-900 mt-0.5">
               {portalTitle}
             </h2>
             <p className="text-xs text-stone-600 mt-1 leading-relaxed">
-              {portalSubtitle}
+              {needsSetup
+                ? 'Primeiro acesso detectado: defina uma senha forte exclusiva (mínimo 6 caracteres) para proteger este portal no servidor.'
+                : portalSubtitle}
             </p>
           </div>
         </div>
@@ -85,19 +153,28 @@ export const PortalPasswordModal: React.FC<PortalPasswordModalProps> = ({
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-xs font-semibold text-stone-700 mb-1.5">
-              Senha de Acesso {isDirector ? 'do Diretor' : 'da Cozinha'}
+              {needsSetup
+                ? `Nova Senha Inicial ${isDirector ? 'do Diretor' : 'da Cozinha'}`
+                : `Senha de Acesso ${isDirector ? 'do Diretor' : 'da Cozinha'}`}
             </label>
             <div className="relative">
               <input
                 type={showPassword ? 'text' : 'password'}
                 autoFocus
                 required
+                disabled={loadingStatus || submitting}
                 value={passwordInput}
                 onChange={(e) => {
                   setPasswordInput(e.target.value);
                   setErrorMsg(null);
                 }}
-                placeholder={isDirector ? 'Digite a senha do diretor' : 'Digite a senha da cozinha'}
+                placeholder={
+                  needsSetup
+                    ? 'Mínimo 6 caracteres'
+                    : isDirector
+                      ? 'Digite a senha do diretor'
+                      : 'Digite a senha da cozinha'
+                }
                 className="w-full px-3.5 py-2.5 text-sm border border-stone-300 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-burgundy-900 focus:border-burgundy-900 pr-10"
               />
               <button
@@ -109,10 +186,27 @@ export const PortalPasswordModal: React.FC<PortalPasswordModalProps> = ({
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
-            <div className="text-[11px] text-stone-400 mt-1 flex justify-between">
-              <span>Senha padrão inicial: {isDirector ? 'diretor123' : 'cozinha123'}</span>
-            </div>
           </div>
+
+          {needsSetup && (
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1.5">
+                Confirmar Senha Inicial
+              </label>
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required
+                disabled={loadingStatus || submitting}
+                value={confirmPasswordInput}
+                onChange={(e) => {
+                  setConfirmPasswordInput(e.target.value);
+                  setErrorMsg(null);
+                }}
+                placeholder="Repita a senha escolhida"
+                className="w-full px-3.5 py-2.5 text-sm border border-stone-300 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-burgundy-900 focus:border-burgundy-900"
+              />
+            </div>
+          )}
 
           <div className="flex items-center gap-3 pt-2">
             <button
@@ -124,9 +218,14 @@ export const PortalPasswordModal: React.FC<PortalPasswordModalProps> = ({
             </button>
             <button
               type="submit"
-              className="flex-1 py-2.5 px-4 text-xs font-semibold text-white bg-burgundy-900 hover:bg-burgundy-800 rounded-xl transition-colors cursor-pointer shadow-xs"
+              disabled={loadingStatus || submitting}
+              className="flex-1 py-2.5 px-4 text-xs font-semibold text-white bg-burgundy-900 hover:bg-burgundy-800 rounded-xl transition-colors cursor-pointer shadow-xs disabled:opacity-60"
             >
-              Acessar Painel
+              {submitting
+                ? 'Validando...'
+                : needsSetup
+                  ? 'Definir Senha e Acessar'
+                  : 'Acessar Painel'}
             </button>
           </div>
         </form>

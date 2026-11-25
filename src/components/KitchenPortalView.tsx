@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ChefHat,
   Plus,
@@ -15,6 +15,8 @@ import {
   AlertTriangle,
   HelpCircle,
   Minus,
+  RefreshCw,
+  LogIn,
 } from 'lucide-react';
 import {
   useIestStore,
@@ -31,6 +33,7 @@ import {
   getFriendlyPaymentMethodLabel,
 } from '../utils/iestRules';
 import { OrderLineItem } from '../types/iest';
+import { SupabaseAuthModal } from './SupabaseAuthModal';
 
 interface KitchenPortalViewProps {
   onLogout: () => void;
@@ -42,6 +45,10 @@ export const KitchenPortalView: React.FC<KitchenPortalViewProps> = ({
   onSwitchToDirector,
 }) => {
   const {
+    firebaseUser,
+    currentUser,
+    syncingData,
+    refreshDataFromSupabase,
     products,
     orders,
     students,
@@ -51,10 +58,10 @@ export const KitchenPortalView: React.FC<KitchenPortalViewProps> = ({
     adjustProductStock,
     advanceOrderPrepStatus,
     confirmOrderPaymentWebhook,
-    canteenPassword,
-    setCanteenPassword,
+    changeStaffPortalPassword,
   } = useIestStore();
 
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
@@ -75,21 +82,26 @@ export const KitchenPortalView: React.FC<KitchenPortalViewProps> = ({
   const [prodName, setProdName] = useState<string>('');
   const [prodDesc, setProdDesc] = useState<string>('');
   const [prodCategory, setProdCategory] = useState<string>('Lanches Naturais');
-  const [prodPrice, setProdPrice] = useState<string>('6.00');
-  const [prodDate, setProdDate] = useState<string>('2026-11-05');
+  const [prodPrice, setProdPrice] = useState<string>('');
+  const [prodDate, setProdDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [prodShift, setProdShift] = useState<ShiftType>('Manhã');
-  const [prodQty, setProdQty] = useState<string>('10');
+  const [prodQty, setProdQty] = useState<string>('');
   const [prodStart, setProdStart] = useState<string>('06:30');
   const [prodEnd, setProdEnd] = useState<string>('10:30');
   const [prodImage, setProdImage] = useState<string>(IMG_SANDUICHE);
 
   // Stock Adjustment State
   const [adjProductId, setAdjProductId] = useState<string>(products[0]?.productId || '');
+  useEffect(() => {
+    if (products.length > 0 && !products.some((p) => p.productId === adjProductId)) {
+      setAdjProductId(products[0].productId);
+    }
+  }, [products, adjProductId]);
   const [adjType, setAdjType] = useState<'producao' | 'reposicao' | 'perda' | 'ajuste'>(
     'reposicao'
   );
-  const [adjQty, setAdjQty] = useState<string>('5');
-  const [adjReason, setAdjReason] = useState<string>('Fornada extra para o intervalo');
+  const [adjQty, setAdjQty] = useState<string>('');
+  const [adjReason, setAdjReason] = useState<string>('');
 
   // Password Change State
   const [currentPwdInput, setCurrentPwdInput] = useState<string>('');
@@ -188,14 +200,10 @@ export const KitchenPortalView: React.FC<KitchenPortalViewProps> = ({
     setFeedback({ type: res.ok ? 'success' : 'error', text: res.message });
   };
 
-  const handleChangePassword = (e: React.FormEvent) => {
+  const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (currentPwdInput !== canteenPassword) {
-      setFeedback({ type: 'error', text: 'Senha atual da cantina incorreta.' });
-      return;
-    }
-    if (newPwdInput.trim().length < 4) {
-      setFeedback({ type: 'error', text: 'A nova senha deve ter no mínimo 4 caracteres.' });
+    if (newPwdInput.trim().length < 6) {
+      setFeedback({ type: 'error', text: 'A nova senha deve ter no mínimo 6 caracteres.' });
       return;
     }
     if (newPwdInput !== confirmPwdInput) {
@@ -203,13 +211,21 @@ export const KitchenPortalView: React.FC<KitchenPortalViewProps> = ({
       return;
     }
 
-    setCanteenPassword(newPwdInput.trim());
+    const res = await changeStaffPortalPassword(
+      'cozinha',
+      currentPwdInput.trim(),
+      newPwdInput.trim()
+    );
+    if (!res.ok) {
+      setFeedback({ type: 'error', text: res.message });
+      return;
+    }
     setCurrentPwdInput('');
     setNewPwdInput('');
     setConfirmPwdInput('');
     setFeedback({
       type: 'success',
-      text: 'Senha da Cozinha e Cantina alterada com sucesso!',
+      text: res.message,
     });
   };
 
@@ -241,7 +257,17 @@ export const KitchenPortalView: React.FC<KitchenPortalViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 self-start md:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+          <button
+            type="button"
+            onClick={() => refreshDataFromSupabase()}
+            disabled={syncingData}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-stone-700 bg-stone-100 hover:bg-stone-200 rounded-lg transition-colors cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncingData ? 'animate-spin' : ''}`} />
+            <span>Atualizar do Supabase</span>
+          </button>
+
           {onSwitchToDirector && (
             <button
               type="button"
@@ -263,6 +289,31 @@ export const KitchenPortalView: React.FC<KitchenPortalViewProps> = ({
           </button>
         </div>
       </div>
+
+      {!firebaseUser ? (
+        <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-amber-950">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <strong>Autenticação Supabase necessária para ler pedidos e salvar cardápio:</strong> Entre com uma conta autorizada (Cozinha ou Direção) via E-mail/Senha, Link de Acesso ou Google OAuth para que os pedidos dos pais apareçam e suas alterações de estoque sejam gravadas no banco de dados.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAuthModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-900 text-white font-semibold rounded-xl hover:bg-amber-800 cursor-pointer shrink-0"
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            <span>Entrar na Conta</span>
+          </button>
+        </div>
+      ) : (
+        <div className="px-4 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong>Sessão Supabase ativa:</strong> {currentUser.email || firebaseUser.email}
+          </span>
+        </div>
+      )}
 
       {/* Operational Counters Strip (1-Click Filters for the Cook) */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -1066,7 +1117,14 @@ export const KitchenPortalView: React.FC<KitchenPortalViewProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => toggleProductPauseOrActive(p.productId, 'paused', !p.paused)}
+                        onClick={async () => {
+                          const res = await toggleProductPauseOrActive(
+                            p.productId,
+                            'paused',
+                            !p.paused
+                          );
+                          setFeedback({ type: res.ok ? 'success' : 'error', text: res.message });
+                        }}
                         className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
                           p.paused
                             ? 'bg-amber-100 text-amber-900'
@@ -1083,8 +1141,16 @@ export const KitchenPortalView: React.FC<KitchenPortalViewProps> = ({
                           </span>
                           <button
                             type="button"
-                            onClick={() => {
-                              toggleProductPauseOrActive(p.productId, 'active', !p.active);
+                            onClick={async () => {
+                              const res = await toggleProductPauseOrActive(
+                                p.productId,
+                                'active',
+                                !p.active
+                              );
+                              setFeedback({
+                                type: res.ok ? 'success' : 'error',
+                                text: res.message,
+                              });
                               setConfirmEndSaleProductId(null);
                             }}
                             className="px-2 py-0.5 bg-red-700 text-white rounded text-[11px] font-bold cursor-pointer"
@@ -1102,11 +1168,19 @@ export const KitchenPortalView: React.FC<KitchenPortalViewProps> = ({
                       ) : (
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={async () => {
                             if (p.active) {
                               setConfirmEndSaleProductId(p.productId);
                             } else {
-                              toggleProductPauseOrActive(p.productId, 'active', true);
+                              const res = await toggleProductPauseOrActive(
+                                p.productId,
+                                'active',
+                                true
+                              );
+                              setFeedback({
+                                type: res.ok ? 'success' : 'error',
+                                text: res.message,
+                              });
                             }
                           }}
                           className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
@@ -1216,30 +1290,36 @@ export const KitchenPortalView: React.FC<KitchenPortalViewProps> = ({
             </div>
 
             <div className="space-y-2 max-h-96 overflow-y-auto">
-              {stockLogs.map((log) => (
-                <div
-                  key={log.logId}
-                  className="p-3 bg-[#faf8f6] border border-stone-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-                >
-                  <div>
-                    <span className="font-mono text-stone-500">
-                      {new Date(log.createdAt).toLocaleTimeString('pt-BR', {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </span>{' '}
-                    · <strong>{log.productName}</strong> ({log.shift}) —{' '}
-                    <span className="text-stone-700">{log.reason}</span>
-                  </div>
-                  <div className="font-mono tabular-nums shrink-0">
-                    Variação:{' '}
-                    <strong className={log.deltaQty >= 0 ? 'text-emerald-700' : 'text-amber-800'}>
-                      {log.deltaQty >= 0 ? `+${log.deltaQty}` : log.deltaQty}
-                    </strong>{' '}
-                    · Ficou disponível: <strong>{log.resultingAvailableQty} unid.</strong>
-                  </div>
+              {stockLogs.length === 0 ? (
+                <div className="py-8 text-center text-xs text-stone-500">
+                  Nenhuma movimentação de estoque registrada ainda.
                 </div>
-              ))}
+              ) : (
+                stockLogs.map((log) => (
+                  <div
+                    key={log.logId}
+                    className="p-3 bg-[#faf8f6] border border-stone-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <span className="font-mono text-stone-500">
+                        {new Date(log.createdAt).toLocaleTimeString('pt-BR', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>{' '}
+                      · <strong>{log.productName}</strong> ({log.shift}) —{' '}
+                      <span className="text-stone-700">{log.reason}</span>
+                    </div>
+                    <div className="font-mono tabular-nums shrink-0">
+                      Variação:{' '}
+                      <strong className={log.deltaQty >= 0 ? 'text-emerald-700' : 'text-amber-800'}>
+                        {log.deltaQty >= 0 ? `+${log.deltaQty}` : log.deltaQty}
+                      </strong>{' '}
+                      · Ficou disponível: <strong>{log.resultingAvailableQty} unid.</strong>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </section>
         </div>
@@ -1274,7 +1354,7 @@ export const KitchenPortalView: React.FC<KitchenPortalViewProps> = ({
                 required
                 value={currentPwdInput}
                 onChange={(e) => setCurrentPwdInput(e.target.value)}
-                placeholder="Digite a senha atual (padrão: cozinha123)"
+                placeholder="Digite a senha atual da cozinha"
                 className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
               />
             </div>
@@ -1288,7 +1368,7 @@ export const KitchenPortalView: React.FC<KitchenPortalViewProps> = ({
                 required
                 value={newPwdInput}
                 onChange={(e) => setNewPwdInput(e.target.value)}
-                placeholder="Mínimo 4 caracteres"
+                placeholder="Mínimo 6 caracteres"
                 className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
               />
             </div>
@@ -1316,6 +1396,12 @@ export const KitchenPortalView: React.FC<KitchenPortalViewProps> = ({
           </form>
         </div>
       )}
+
+      <SupabaseAuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        subtitle="Autentique-se com sua conta institucional (E-mail/Senha, Link de Acesso ou Google) para gerenciar a cozinha."
+      />
     </div>
   );
 };

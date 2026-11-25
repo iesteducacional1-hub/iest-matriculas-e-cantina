@@ -15,6 +15,8 @@ import {
   Shield,
   Package,
   RefreshCcw,
+  Eye,
+  Trash2,
 } from 'lucide-react';
 import { useIestStore, IMG_SANDUICHE, IMG_SUCO, IMG_SALGADO } from '../context/IestStoreContext';
 import {
@@ -24,10 +26,13 @@ import {
   PrepStatus,
   UserRole,
 } from '../utils/iestRules';
+import { canActorAccessDocument } from '../utils/enrollmentStorage';
 import { OrderLineItem, UploadedDocumentItem, EnrollmentHistoryEntry } from '../types/iest';
+import { DocumentPreviewModal } from './DocumentPreviewModal';
 
 export const ManagementWorkspacesView: React.FC = () => {
   const {
+    firebaseUser,
     activeRole,
     setActiveRole,
     products,
@@ -38,6 +43,9 @@ export const ManagementWorkspacesView: React.FC = () => {
     usersList,
     operationalConfig,
     backendStatus,
+    getEnrollmentDocumentSignedUrl,
+    deleteEnrollmentDocument,
+    cleanupOrphanedEnrollmentFiles,
     saveCanteenProduct,
     toggleProductPauseOrActive,
     adjustProductStock,
@@ -50,6 +58,15 @@ export const ManagementWorkspacesView: React.FC = () => {
     updateUserRoleByAdmin,
     updateOperationalConfig,
   } = useIestStore();
+
+  const [previewDoc, setPreviewDoc] = useState<{
+    title: string;
+    fileName: string;
+    mimeType?: string;
+    signedUrl: string;
+    expiresInSeconds?: number;
+  } | null>(null);
+  const [docBusyKey, setDocBusyKey] = useState<string | null>(null);
 
   // Determine default active panel based on user role
   const [activePanel, setActivePanel] = useState<'cozinha' | 'secretaria' | 'direcao'>(
@@ -70,10 +87,10 @@ export const ManagementWorkspacesView: React.FC = () => {
   const [prodName, setProdName] = useState<string>('');
   const [prodDesc, setProdDesc] = useState<string>('');
   const [prodCategory, setProdCategory] = useState<string>('Lanches Naturais');
-  const [prodPrice, setProdPrice] = useState<string>('6.00');
-  const [prodDate, setProdDate] = useState<string>('2026-11-05');
+  const [prodPrice, setProdPrice] = useState<string>('');
+  const [prodDate, setProdDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [prodShift, setProdShift] = useState<ShiftType>('Manhã');
-  const [prodQty, setProdQty] = useState<string>('10');
+  const [prodQty, setProdQty] = useState<string>('');
   const [prodStart, setProdStart] = useState<string>('06:30');
   const [prodEnd, setProdEnd] = useState<string>('10:30');
   const [prodImage, setProdImage] = useState<string>(IMG_SANDUICHE);
@@ -83,8 +100,8 @@ export const ManagementWorkspacesView: React.FC = () => {
   const [adjType, setAdjType] = useState<'producao' | 'reposicao' | 'perda' | 'ajuste'>(
     'reposicao'
   );
-  const [adjQty, setAdjQty] = useState<string>('5');
-  const [adjReason, setAdjReason] = useState<string>('Fornada extra para o intervalo');
+  const [adjQty, setAdjQty] = useState<string>('');
+  const [adjReason, setAdjReason] = useState<string>('');
 
   // ================= SECRETARIAT STATE =================
   const [secSearch, setSecSearch] = useState<string>('');
@@ -1197,44 +1214,140 @@ export const ManagementWorkspacesView: React.FC = () => {
 
                 {/* Documents Download & Inspection */}
                 <div className="space-y-2">
-                  <div className="text-xs font-bold text-stone-900">
-                    Documentos Anexados pelo Responsável (Acesso Autorizado à Secretaria)
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-stone-900">
+                      Documentos Anexados pelo Responsável (Bucket Privado)
+                    </div>
+                    {activeRole === 'direcao' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await cleanupOrphanedEnrollmentFiles(
+                            selectedEnrollment.enrollmentId
+                          );
+                          setFeedback({ type: res.ok ? 'success' : 'error', text: res.message });
+                        }}
+                        className="text-[11px] font-semibold text-stone-700 bg-stone-100 hover:bg-stone-200 px-2.5 py-1 rounded-lg cursor-pointer"
+                      >
+                        Verificar Arquivos Órfãos
+                      </button>
+                    )}
                   </div>
                   <div className="space-y-2">
                     {(
                       JSON.parse(
                         selectedEnrollment.documentsSummary || '[]'
                       ) as UploadedDocumentItem[]
-                    ).map((docItem, idx) => (
-                      <div
-                        key={idx}
-                        className="flex items-center justify-between p-3 bg-[#faf8f6] border border-stone-200 rounded-lg text-xs"
-                      >
-                        <div>
-                          <div className="font-semibold text-stone-900">{docItem.docType}</div>
-                          <div className="font-mono text-stone-500">
-                            {docItem.fileName} · {docItem.fileSizeKb} KB
+                    ).map((docItem, idx) => {
+                      const canDeleteDoc = canActorAccessDocument({
+                        actorUid: firebaseUser?.id,
+                        actorRole: activeRole,
+                        enrollmentGuardianUid: selectedEnrollment.guardianUid,
+                        action: 'delete',
+                        enrollmentStatus: selectedEnrollment.status,
+                      }).allowed;
+                      const busy = docBusyKey === docItem.storagePath;
+                      return (
+                        <div
+                          key={docItem.docId || idx}
+                          className="flex flex-wrap items-center justify-between gap-2 p-3 bg-[#faf8f6] border border-stone-200 rounded-lg text-xs"
+                        >
+                          <div>
+                            <div className="font-semibold text-stone-900">{docItem.docType}</div>
+                            <div className="font-mono text-stone-500">
+                              {docItem.fileName} · {docItem.fileSizeKb} KB
+                              {docItem.sha256 ? ` · SHA256: ${docItem.sha256.slice(0, 10)}...` : ''}
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setDocBusyKey(docItem.storagePath);
+                                const res = await getEnrollmentDocumentSignedUrl({
+                                  enrollmentId: selectedEnrollment.enrollmentId,
+                                  storagePath: docItem.storagePath,
+                                  action: 'view',
+                                  displayFileName: docItem.fileName,
+                                });
+                                setDocBusyKey(null);
+                                if (!res.ok || !res.signedUrl) {
+                                  setFeedback({
+                                    type: 'error',
+                                    text: res.error || 'Falha ao gerar link assinado.',
+                                  });
+                                  return;
+                                }
+                                setPreviewDoc({
+                                  title: docItem.docType,
+                                  fileName: docItem.fileName,
+                                  mimeType: docItem.mimeType,
+                                  signedUrl: res.signedUrl,
+                                  expiresInSeconds: res.expiresInSeconds,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-stone-300 rounded-md font-semibold text-stone-800 hover:bg-stone-100 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5 text-burgundy-900" />
+                              <span>Visualizar</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setDocBusyKey(docItem.storagePath);
+                                const res = await getEnrollmentDocumentSignedUrl({
+                                  enrollmentId: selectedEnrollment.enrollmentId,
+                                  storagePath: docItem.storagePath,
+                                  action: 'download',
+                                  displayFileName: docItem.fileName,
+                                });
+                                setDocBusyKey(null);
+                                if (!res.ok || !res.signedUrl) {
+                                  setFeedback({
+                                    type: 'error',
+                                    text: res.error || 'Falha ao gerar download assinado.',
+                                  });
+                                  return;
+                                }
+                                const a = document.createElement('a');
+                                a.href = res.signedUrl;
+                                a.download = docItem.fileName;
+                                a.rel = 'noopener noreferrer';
+                                a.click();
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-burgundy-900 text-white rounded-md font-semibold hover:bg-burgundy-800 cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Baixar Documento</span>
+                            </button>
+                            {canDeleteDoc && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={async () => {
+                                  setDocBusyKey(docItem.storagePath);
+                                  const res = await deleteEnrollmentDocument({
+                                    enrollmentId: selectedEnrollment.enrollmentId,
+                                    storagePath: docItem.storagePath,
+                                  });
+                                  setDocBusyKey(null);
+                                  setFeedback({
+                                    type: res.ok ? 'success' : 'error',
+                                    text: res.message,
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-50 border border-red-200 rounded-md font-semibold text-red-800 hover:bg-red-100 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Excluir</span>
+                              </button>
+                            )}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const content = `COMPROVANTE DE DOCUMENTO DIGITALIZADO - IEST\nProtocolo: ${selectedEnrollment.protocol}\nAluno: ${selectedEnrollment.studentName}\nDocumento: ${docItem.docType}\nArquivo: ${docItem.fileName}\nArmazenamento: ${docItem.storagePath}`;
-                            const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-                            const url = URL.createObjectURL(blob);
-                            const a = document.createElement('a');
-                            a.href = url;
-                            a.download = docItem.fileName.replace(/\.[^/.]+$/, '') + '_conferencia.txt';
-                            a.click();
-                            URL.revokeObjectURL(url);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-stone-300 rounded-md font-semibold text-stone-800 hover:bg-stone-100 cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5 text-burgundy-900" />
-                          <span>Baixar Documento</span>
-                        </button>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1418,7 +1531,13 @@ export const ManagementWorkspacesView: React.FC = () => {
                   className="px-3 py-1.5 text-xs border border-stone-300 rounded-lg bg-white font-mono"
                 >
                   <option value="Todas">Todas as Datas</option>
-                  <option value="2026-11-05">05/11/2026</option>
+                  {Array.from(new Set(orders.map((o) => o.productionDate)))
+                    .sort()
+                    .map((d) => (
+                      <option key={d} value={d}>
+                        {d.split('-').reverse().join('/')}
+                      </option>
+                    ))}
                 </select>
                 <select
                   aria-label="Filtrar relatório por turno"
@@ -1724,6 +1843,16 @@ export const ManagementWorkspacesView: React.FC = () => {
           </div>
         </div>
       )}
+
+      <DocumentPreviewModal
+        open={Boolean(previewDoc)}
+        onClose={() => setPreviewDoc(null)}
+        title={previewDoc?.title || ''}
+        fileName={previewDoc?.fileName || ''}
+        mimeType={previewDoc?.mimeType}
+        signedUrl={previewDoc?.signedUrl || ''}
+        expiresInSeconds={previewDoc?.expiresInSeconds}
+      />
     </div>
   );
 };

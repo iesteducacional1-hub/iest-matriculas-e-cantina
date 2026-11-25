@@ -67,15 +67,15 @@ function AppShell() {
     cart,
     notifications,
     operationalConfig,
-    directorPassword,
-    canteenPassword,
+    staffTokens,
+    setStaffPortalToken,
   } = useIestStore();
 
   const [activeTab, setActiveTab] = useState<MainTab>('inicio');
 
-  // Password-authenticated session flags
-  const [isDirectorUnlocked, setIsDirectorUnlocked] = useState<boolean>(false);
-  const [isKitchenUnlocked, setIsKitchenUnlocked] = useState<boolean>(false);
+  // Server-signed in-memory session flags
+  const isDirectorUnlocked = Boolean(staffTokens.diretor);
+  const isKitchenUnlocked = Boolean(staffTokens.cozinha);
 
   // Password modal trigger state
   const [pendingPortalModal, setPendingPortalModal] = useState<'diretor' | 'cozinha' | null>(null);
@@ -83,7 +83,7 @@ function AppShell() {
   const cartUnits = cart.reduce((acc, c) => acc + c.quantity, 0);
   const unreadNotifs = notifications.filter((n) => !n.read).length;
 
-  // Intercept navigation to Director or Kitchen to enforce separate passwords
+  // Intercept navigation to Director or Kitchen to enforce server-verified session tokens
   const handleNavigateToTab = (tab: MainTab) => {
     if (tab === 'diretor') {
       if (!isDirectorUnlocked) {
@@ -104,13 +104,13 @@ function AppShell() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handlePasswordSuccess = () => {
+  const handlePasswordSuccess = (token: string) => {
     if (pendingPortalModal === 'diretor') {
-      setIsDirectorUnlocked(true);
+      setStaffPortalToken('diretor', token);
       setActiveRole('direcao');
       setActiveTab('diretor');
     } else if (pendingPortalModal === 'cozinha') {
-      setIsKitchenUnlocked(true);
+      setStaffPortalToken('cozinha', token);
       setActiveRole('cozinheira');
       setActiveTab('cozinha');
     }
@@ -119,14 +119,14 @@ function AppShell() {
   };
 
   const handleLogoutDirector = () => {
-    setIsDirectorUnlocked(false);
+    setStaffPortalToken('diretor', null);
     setActiveRole('responsavel');
     setActiveTab('inicio');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleLogoutKitchen = () => {
-    setIsKitchenUnlocked(false);
+    setStaffPortalToken('cozinha', null);
     setActiveRole('responsavel');
     setActiveTab('inicio');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -136,13 +136,10 @@ function AppShell() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#faf8f6] text-stone-900">
-      {/* Password Modal when attempting to access Director or Kitchen without password */}
+      {/* Password Modal when attempting to access Director or Kitchen without server token */}
       {pendingPortalModal && (
         <PortalPasswordModal
           portalType={pendingPortalModal}
-          expectedPassword={
-            pendingPortalModal === 'diretor' ? directorPassword : canteenPassword
-          }
           onSuccess={handlePasswordSuccess}
           onCancel={() => setPendingPortalModal(null)}
         />
@@ -392,7 +389,8 @@ function AppShell() {
               </div>
               <div>
                 Plataforma Escolar de Matrículas Online e Cantina sem Filas · Proteção de Dados
-                LGPD ({operationalConfig.lgpdDpoContact})
+                LGPD
+                {operationalConfig.lgpdDpoContact ? ` (${operationalConfig.lgpdDpoContact})` : ''}
               </div>
             </div>
           </div>

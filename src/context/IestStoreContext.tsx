@@ -14,6 +14,8 @@ import {
   UploadedDocumentItem,
   EnrollmentHistoryEntry,
   OrderLineItem,
+  DocumentAuditAction,
+  DocumentAuditLogDoc,
 } from '../types/iest';
 import {
   UserRole,
@@ -31,365 +33,32 @@ import {
   canKitchenAdvancePreparation,
   generateEnrollmentProtocol,
 } from '../utils/iestRules';
+import {
+  ENROLLMENT_DOCS_BUCKET,
+  ENROLLMENT_SIGNED_URL_TTL_SECONDS,
+  validateEnrollmentFileInBrowser,
+  buildPiiFreeEnrollmentStoragePath,
+  normalizeEnrollmentStoragePath,
+  isLegacySimulatedStoragePath,
+  canActorAccessDocument,
+} from '../utils/enrollmentStorage';
+import imgSanduicheAsset from '../assets/images/food_sanduiche_natural_1793894276484.jpg';
+import imgSucoAsset from '../assets/images/food_suco_natural_1793894277807.jpg';
+import imgSalgadoAsset from '../assets/images/food_salgado_assado_1793894278589.jpg';
 
 export const IEST_LOGO_IMAGE = '/assets/aistudio/WhatsApp_Image_2026-11-06_at_11.45.45_38941393.jpeg';
-export const HERO_CAMPUS_IMAGE = '/src/assets/images/hero_iest_campus_1793894277750.jpg';
-export const IMG_SANDUICHE = '/src/assets/images/food_sanduiche_natural_1793894276484.jpg';
-export const IMG_SUCO = '/src/assets/images/food_suco_natural_1793894277807.jpg';
-export const IMG_SALGADO = '/src/assets/images/food_salgado_assado_1793894278589.jpg';
+export const HERO_CAMPUS_IMAGE = '/assets/aistudio/images_f84709cb.jpg';
+export const IMG_SANDUICHE = imgSanduicheAsset;
+export const IMG_SUCO = imgSucoAsset;
+export const IMG_SALGADO = imgSalgadoAsset;
 
-const INITIAL_GRADES: GradeConfigDoc[] = [
-  {
-    gradeId: 'grade-ef1-1ano-manha',
-    name: '1º Ano — Ensino Fundamental I',
-    segment: 'Fundamental I',
-    shift: 'Manhã',
-    totalVacancies: 25,
-    occupiedVacancies: 19,
-    enrollmentPeriodOpen: true,
-    updatedAt: '2026-11-05T07:30:00.000Z',
-  },
-  {
-    gradeId: 'grade-ef1-3ano-tarde',
-    name: '3º Ano — Ensino Fundamental I',
-    segment: 'Fundamental I',
-    shift: 'Tarde',
-    totalVacancies: 25,
-    occupiedVacancies: 22,
-    enrollmentPeriodOpen: true,
-    updatedAt: '2026-11-05T07:30:00.000Z',
-  },
-  {
-    gradeId: 'grade-ef2-6ano-manha',
-    name: '6º Ano — Ensino Fundamental II',
-    segment: 'Fundamental II',
-    shift: 'Manhã',
-    totalVacancies: 30,
-    occupiedVacancies: 25,
-    enrollmentPeriodOpen: true,
-    updatedAt: '2026-11-05T07:30:00.000Z',
-  },
-  {
-    gradeId: 'grade-ef2-8ano-manha',
-    name: '8º Ano — Ensino Fundamental II',
-    segment: 'Fundamental II',
-    shift: 'Manhã',
-    totalVacancies: 30,
-    occupiedVacancies: 28,
-    enrollmentPeriodOpen: true,
-    updatedAt: '2026-11-05T07:30:00.000Z',
-  },
-  {
-    gradeId: 'grade-em-1serie-manha',
-    name: '1ª Série — Ensino Médio',
-    segment: 'Ensino Médio',
-    shift: 'Manhã',
-    totalVacancies: 35,
-    occupiedVacancies: 30,
-    enrollmentPeriodOpen: true,
-    updatedAt: '2026-11-05T07:30:00.000Z',
-  },
-  {
-    gradeId: 'grade-inf-pre2-integral',
-    name: 'Pré II — Educação Infantil Bilíngue',
-    segment: 'Educação Infantil',
-    shift: 'Integral',
-    totalVacancies: 20,
-    occupiedVacancies: 18,
-    enrollmentPeriodOpen: true,
-    updatedAt: '2026-11-05T07:30:00.000Z',
-  },
-];
-
-const INITIAL_PRODUCTS: CanteenProductDoc[] = [
-  {
-    productId: 'prod-sanduiche-20261105-manha',
-    name: 'Sanduíche Natural',
-    description:
-      'Pão integral multigrãos, peito de frango desfiado temperado com ervas finas, ricota leve, alface crespa higienizada e tomate fresco.',
-    category: 'Lanches Naturais',
-    price: 6.0,
-    imageUrl: IMG_SANDUICHE,
-    productionDate: '2026-11-05',
-    shift: 'Manhã',
-    producedQty: 10,
-    reservedQty: 0,
-    soldQty: 0,
-    availableQty: 10,
-    orderStartTime: '06:30',
-    orderEndTime: '10:30',
-    active: true,
-    paused: false,
-    updatedAt: '2026-11-05T07:00:00.000Z',
-  },
-  {
-    productId: 'prod-suco-20261105-manha',
-    name: 'Suco Natural',
-    description:
-      'Suco de laranja espremido na hora (300ml), sem adição de açúcar ou conservantes, preparado na cozinha escolar.',
-    category: 'Bebidas Naturais',
-    price: 4.0,
-    imageUrl: IMG_SUCO,
-    productionDate: '2026-11-05',
-    shift: 'Manhã',
-    producedQty: 5,
-    reservedQty: 0,
-    soldQty: 0,
-    availableQty: 5,
-    orderStartTime: '06:30',
-    orderEndTime: '10:30',
-    active: true,
-    paused: false,
-    updatedAt: '2026-11-05T07:00:00.000Z',
-  },
-  {
-    productId: 'prod-tortinha-20261105-manha',
-    name: 'Tortinha Integral de Frango & Pão de Queijo',
-    description:
-      'Fatia de torta integral assada com recheio cremoso de frango e milho acompanhada de porção de pão de queijo mineiro assado.',
-    category: 'Assados do Dia',
-    price: 7.5,
-    imageUrl: IMG_SALGADO,
-    productionDate: '2026-11-05',
-    shift: 'Manhã',
-    producedQty: 8,
-    reservedQty: 0,
-    soldQty: 0,
-    availableQty: 8,
-    orderStartTime: '06:30',
-    orderEndTime: '10:30',
-    active: true,
-    paused: false,
-    updatedAt: '2026-11-05T07:00:00.000Z',
-  },
-  {
-    productId: 'prod-sanduiche-20261105-tarde',
-    name: 'Sanduíche Natural (Lote Tarde)',
-    description:
-      'Pão integral multigrãos, peito de frango desfiado, ricota leve, alface crespa e tomate fresco — fornada vespertina.',
-    category: 'Lanches Naturais',
-    price: 6.0,
-    imageUrl: IMG_SANDUICHE,
-    productionDate: '2026-11-05',
-    shift: 'Tarde',
-    producedQty: 10,
-    reservedQty: 0,
-    soldQty: 0,
-    availableQty: 10,
-    orderStartTime: '11:30',
-    orderEndTime: '15:45',
-    active: true,
-    paused: false,
-    updatedAt: '2026-11-05T07:00:00.000Z',
-  },
-  {
-    productId: 'prod-suco-20261105-tarde',
-    name: 'Suco Natural (Lote Tarde)',
-    description:
-      'Suco natural de laranja fresca (300ml) preparado para o intervalo do turno da tarde.',
-    category: 'Bebidas Naturais',
-    price: 4.0,
-    imageUrl: IMG_SUCO,
-    productionDate: '2026-11-05',
-    shift: 'Tarde',
-    producedQty: 5,
-    reservedQty: 0,
-    soldQty: 0,
-    availableQty: 5,
-    orderStartTime: '11:30',
-    orderEndTime: '15:45',
-    active: true,
-    paused: false,
-    updatedAt: '2026-11-05T07:00:00.000Z',
-  },
-];
-
-const INITIAL_STUDENTS: StudentRecordDoc[] = [
-  {
-    studentId: 'stu-lucas-almeida',
-    guardianUid: 'usr-responsavel-padrao',
-    guardianName: 'Mariana Costa Almeida',
-    fullName: 'Lucas Costa Almeida',
-    birthDate: '2014-04-12',
-    cpf: '412.890.123-45',
-    gradeId: 'grade-ef2-6ano-manha',
-    className: '6º Ano A — Fundamental II',
-    shift: 'Manhã',
-    allergies: 'Nenhuma restrição alimentar declarada.',
-    createdAt: '2026-11-01T10:00:00.000Z',
-  },
-  {
-    studentId: 'stu-beatriz-almeida',
-    guardianUid: 'usr-responsavel-padrao',
-    guardianName: 'Mariana Costa Almeida',
-    fullName: 'Beatriz Costa Almeida',
-    birthDate: '2017-09-23',
-    cpf: '519.340.876-12',
-    gradeId: 'grade-ef1-3ano-tarde',
-    className: '3º Ano B — Fundamental I',
-    shift: 'Tarde',
-    allergies: 'Intolerância leve a corantes artificiais (apenas sucos naturais).',
-    createdAt: '2026-11-01T10:05:00.000Z',
-  },
-];
-
-const INITIAL_ENROLLMENTS: EnrollmentRequestDoc[] = [
-  {
-    enrollmentId: 'enr-2026-8491',
-    protocol: 'IEST-2026-8491',
-    guardianUid: 'usr-responsavel-padrao',
-    guardianName: 'Mariana Costa Almeida',
-    guardianCpf: '328.451.908-22',
-    guardianEmail: 'mariana.almeida@familia.com.br',
-    guardianPhone: '(11) 98765-4321',
-    studentName: 'Gabriel Costa Almeida',
-    studentBirthDate: '2019-06-18',
-    studentCpf: '612.887.341-09',
-    gradeId: 'grade-ef1-1ano-manha',
-    gradeName: '1º Ano — Ensino Fundamental I',
-    shift: 'Manhã',
-    medicalNotes: 'Carteira de vacinação em dia. Sem alergias medicamentosas.',
-    emergencyContact: 'Roberto Almeida (Pai) — (11) 98811-2233',
-    lgpdConsent: true,
-    documentsSummary: JSON.stringify([
-      {
-        docType: 'Certidão de Nascimento / RG do Aluno',
-        fileName: 'certidao_gabriel_almeida.pdf',
-        fileSizeKb: 420,
-        storagePath: 'enrollments/IEST-2026-8491/certidao_gabriel_almeida.pdf',
-        uploadedAt: '2026-11-04T14:20:00.000Z',
-        verified: true,
-      },
-      {
-        docType: 'CPF e RG do Responsável Financeiro',
-        fileName: 'cnh_mariana_almeida.pdf',
-        fileSizeKb: 315,
-        storagePath: 'enrollments/IEST-2026-8491/cnh_mariana_almeida.pdf',
-        uploadedAt: '2026-11-04T14:21:00.000Z',
-        verified: true,
-      },
-      {
-        docType: 'Comprovante de Residência e Carteira de Vacinação',
-        fileName: 'comprovante_vacinacao_2026.pdf',
-        fileSizeKb: 510,
-        storagePath: 'enrollments/IEST-2026-8491/comprovante_vacinacao_2026.pdf',
-        uploadedAt: '2026-11-04T14:22:00.000Z',
-        verified: true,
-      },
-    ] satisfies UploadedDocumentItem[]),
-    status: 'Em análise',
-    correctionNote: '',
-    internalNotes: 'Documentação legível. Conferindo histórico da pré-escola.',
-    historySummary: JSON.stringify([
-      {
-        timestamp: '2026-11-04T14:22:00.000Z',
-        actorName: 'Mariana Costa Almeida',
-        actorRole: 'responsavel',
-        fromStatus: 'Nova',
-        toStatus: 'Recebida',
-        note: 'Solicitação de matrícula enviada pelo portal online.',
-      },
-      {
-        timestamp: '2026-11-05T07:10:00.000Z',
-        actorName: 'Cláudia Mendes (Secretaria)',
-        actorRole: 'secretaria',
-        fromStatus: 'Recebida',
-        toStatus: 'Em análise',
-        note: 'Iniciada conferência documental pela secretaria escolar.',
-      },
-    ] satisfies EnrollmentHistoryEntry[]),
-    createdAt: '2026-11-04T14:22:00.000Z',
-    updatedAt: '2026-11-05T07:10:00.000Z',
-  },
-];
-
-const INITIAL_USERS: UserProfileDoc[] = [
-  {
-    uid: 'usr-responsavel-padrao',
-    name: 'Mariana Costa Almeida',
-    email: 'mariana.almeida@familia.com.br',
-    cpf: '328.451.908-22',
-    phone: '(11) 98765-4321',
-    role: 'responsavel',
-    createdAt: '2026-10-15T12:00:00.000Z',
-    updatedAt: '2026-11-05T07:00:00.000Z',
-  },
-  {
-    uid: 'usr-secretaria-claudia',
-    name: 'Cláudia Mendes',
-    email: 'secretaria@iest.edu.br',
-    cpf: '214.789.321-10',
-    phone: '(11) 97711-0022',
-    role: 'secretaria',
-    createdAt: '2026-01-10T08:00:00.000Z',
-    updatedAt: '2026-11-05T07:00:00.000Z',
-  },
-  {
-    uid: 'usr-cozinha-helena',
-    name: 'Helena Soares (Nutrição & Cantina)',
-    email: 'cantina@iest.edu.br',
-    cpf: '189.432.654-88',
-    phone: '(11) 96622-3344',
-    role: 'cozinheira',
-    createdAt: '2026-01-10T08:00:00.000Z',
-    updatedAt: '2026-11-05T07:00:00.000Z',
-  },
-  {
-    uid: 'usr-direcao-admin',
-    name: 'Prof. Henrique Vasconcelos (Direção)',
-    email: 'projetosescolaresngam@gmail.com',
-    cpf: '102.304.506-77',
-    phone: '(11) 99900-1122',
-    role: 'direcao',
-    createdAt: '2026-01-05T08:00:00.000Z',
-    updatedAt: '2026-11-05T07:00:00.000Z',
-  },
-];
-
-const INITIAL_STOCK_LOGS: StockMovementLogDoc[] = [
-  {
-    logId: 'log-init-sanduiche-20261105',
-    productId: 'prod-sanduiche-20261105-manha',
-    productName: 'Sanduíche Natural',
-    productionDate: '2026-11-05',
-    shift: 'Manhã',
-    movementType: 'producao',
-    deltaQty: 10,
-    resultingAvailableQty: 10,
-    actorUid: 'usr-cozinha-helena',
-    actorName: 'Helena Soares (Cozinheira)',
-    reason: 'Lote de produção diária registrado às 06:30 para o turno da manhã.',
-    createdAt: '2026-11-05T06:30:00.000Z',
-  },
-  {
-    logId: 'log-init-suco-20261105',
-    productId: 'prod-suco-20261105-manha',
-    productName: 'Suco Natural',
-    productionDate: '2026-11-05',
-    shift: 'Manhã',
-    movementType: 'producao',
-    deltaQty: 5,
-    resultingAvailableQty: 5,
-    actorUid: 'usr-cozinha-helena',
-    actorName: 'Helena Soares (Cozinheira)',
-    reason: 'Lote de produção diária registrado às 06:30 para o turno da manhã.',
-    createdAt: '2026-11-05T06:30:00.000Z',
-  },
-];
-
-const INITIAL_NOTIFICATIONS: UserNotificationDoc[] = [
-  {
-    notificationId: 'notif-welcome-8491',
-    targetUid: 'usr-responsavel-padrao',
-    title: 'Solicitação de Matrícula IEST-2026-8491 em Análise',
-    message:
-      'A secretaria escolar iniciou a conferência dos documentos do aluno Gabriel Costa Almeida para o 1º Ano (Manhã).',
-    category: 'matricula',
-    channelStatus: 'Registrada no Portal (Canal Interno Ativo)',
-    read: false,
-    createdAt: '2026-11-05T07:10:00.000Z',
-  },
-];
+function resolveBundledProductImageUrl(rawUrl?: string): string {
+  if (!rawUrl) return IMG_SANDUICHE;
+  if (rawUrl.includes('food_sanduiche_natural_1793894276484')) return IMG_SANDUICHE;
+  if (rawUrl.includes('food_suco_natural_1793894277807')) return IMG_SUCO;
+  if (rawUrl.includes('food_salgado_assado_1793894278589')) return IMG_SALGADO;
+  return rawUrl;
+}
 
 export interface CartItemState {
   product: CanteenProductDoc;
@@ -399,12 +68,21 @@ export interface CartItemState {
 interface IestStoreContextValue {
   firebaseUser: SupabaseUser | null; // Aliased for component compatibility with Supabase user
   authReady: boolean;
+  syncingData: boolean;
+  refreshDataFromSupabase: () => Promise<void>;
   currentUser: UserProfileDoc;
   activeRole: UserRole;
   setActiveRole: (role: UserRole) => void;
   loginWithGoogle: () => Promise<void>;
+  loginWithEmailPassword: (email: string, password: string) => Promise<{ ok: boolean; message: string }>;
+  registerWithEmailPassword: (
+    email: string,
+    password: string,
+    fullName: string
+  ) => Promise<{ ok: boolean; message: string; needsEmailConfirmation?: boolean }>;
+  sendMagicLink: (email: string) => Promise<{ ok: boolean; message: string }>;
   logoutUser: () => Promise<void>;
-  updateGuardianProfile: (updates: { name: string; cpf: string; phone: string }) => Promise<void>;
+  updateGuardianProfile: (updates: { name: string; cpf: string; phone: string }) => Promise<{ ok: boolean; message: string }>;
 
   grades: GradeConfigDoc[];
   products: CanteenProductDoc[];
@@ -413,6 +91,7 @@ interface IestStoreContextValue {
   orders: CanteenOrderDoc[];
   stockLogs: StockMovementLogDoc[];
   notifications: UserNotificationDoc[];
+  documentAuditLogs: DocumentAuditLogDoc[];
   usersList: UserProfileDoc[];
   operationalConfig: OperationalConfig;
   backendStatus: {
@@ -455,7 +134,7 @@ interface IestStoreContextValue {
     productId: string,
     field: 'paused' | 'active',
     value: boolean
-  ) => Promise<void>;
+  ) => Promise<{ ok: boolean; message: string }>;
   adjustProductStock: (
     productId: string,
     movementType: 'producao' | 'reposicao' | 'perda' | 'ajuste',
@@ -472,7 +151,7 @@ interface IestStoreContextValue {
     className: string;
     shift: ShiftType;
     allergies: string;
-  }) => Promise<StudentRecordDoc>;
+  }) => Promise<{ ok: boolean; student?: StudentRecordDoc; message: string }>;
   submitEnrollmentRequest: (payload: {
     guardianName: string;
     guardianCpf: string;
@@ -486,12 +165,33 @@ interface IestStoreContextValue {
     emergencyContact: string;
     lgpdConsent: boolean;
     files: Array<{ docType: string; file?: File; fileName: string; fileSizeKb: number }>;
+    contractVersion?: string;
+    contractHash?: string;
+    contractStatus?: 'pendente_leitura' | 'formalizado_eletronicamente' | 'aguardando_assinatura_presencial';
+    guardianDetails?: string;
+    contractChoices?: string;
+    imageAuthorization?: 'pendente' | 'autorizado' | 'nao_autorizado';
+    evidenceSummary?: string;
   }) => Promise<{ ok: boolean; enrollment?: EnrollmentRequestDoc; error?: string }>;
   resubmitEnrollmentCorrection: (
     enrollmentId: string,
     updatedNotes: string,
-    additionalDocName?: string
+    additionalFile?: File,
+    additionalDocType?: string
   ) => Promise<{ ok: boolean; message: string }>;
+  getEnrollmentDocumentSignedUrl: (params: {
+    enrollmentId: string;
+    storagePath: string;
+    action: 'view' | 'download';
+    displayFileName?: string;
+  }) => Promise<{ ok: boolean; signedUrl?: string; expiresInSeconds?: number; error?: string }>;
+  deleteEnrollmentDocument: (params: {
+    enrollmentId: string;
+    storagePath: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  cleanupOrphanedEnrollmentFiles: (
+    enrollmentId: string
+  ) => Promise<{ ok: boolean; removedCount: number; message: string }>;
   updateEnrollmentStatusBySecretaria: (params: {
     enrollmentId: string;
     nextStatus: EnrollmentStatus;
@@ -503,20 +203,23 @@ interface IestStoreContextValue {
   updateGradeConfig: (
     gradeId: string,
     updates: Partial<Pick<GradeConfigDoc, 'totalVacancies' | 'enrollmentPeriodOpen' | 'name' | 'shift'>>
-  ) => Promise<void>;
+  ) => Promise<{ ok: boolean; message: string }>;
   createNewGradeConfig: (data: {
     name: string;
     segment: string;
     shift: ShiftType;
     totalVacancies: number;
-  }) => Promise<void>;
-  updateUserRoleByAdmin: (uid: string, newRole: UserRole) => Promise<void>;
-  updateOperationalConfig: (updates: Partial<OperationalConfig>) => void;
-  markNotificationRead: (notificationId: string) => Promise<void>;
-  directorPassword: string;
-  setDirectorPassword: (pwd: string) => void;
-  canteenPassword: string;
-  setCanteenPassword: (pwd: string) => void;
+  }) => Promise<{ ok: boolean; message: string }>;
+  updateUserRoleByAdmin: (uid: string, newRole: UserRole) => Promise<{ ok: boolean; message: string }>;
+  updateOperationalConfig: (updates: Partial<OperationalConfig>) => Promise<{ ok: boolean; message: string }>;
+  markNotificationRead: (notificationId: string) => Promise<{ ok: boolean; message: string }>;
+  staffTokens: { diretor: string | null; cozinha: string | null };
+  setStaffPortalToken: (portal: 'diretor' | 'cozinha', token: string | null) => void;
+  changeStaffPortalPassword: (
+    portal: 'diretor' | 'cozinha',
+    currentPassword: string,
+    newPassword: string
+  ) => Promise<{ ok: boolean; message: string }>;
 }
 
 const IestStoreContext = createContext<IestStoreContextValue | undefined>(undefined);
@@ -524,57 +227,75 @@ const IestStoreContext = createContext<IestStoreContextValue | undefined>(undefi
 export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [firebaseUser, setFirebaseUser] = useState<SupabaseUser | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
+  const [syncingData, setSyncingData] = useState<boolean>(false);
   const [activeRole, setActiveRoleState] = useState<UserRole>('responsavel');
 
-  const [usersList, setUsersList] = useState<UserProfileDoc[]>(INITIAL_USERS);
-  const [grades, setGrades] = useState<GradeConfigDoc[]>(INITIAL_GRADES);
-  const [products, setProducts] = useState<CanteenProductDoc[]>(INITIAL_PRODUCTS);
-  const [students, setStudents] = useState<StudentRecordDoc[]>(INITIAL_STUDENTS);
-  const [enrollments, setEnrollments] = useState<EnrollmentRequestDoc[]>(INITIAL_ENROLLMENTS);
+  const [usersList, setUsersList] = useState<UserProfileDoc[]>([]);
+  const [grades, setGrades] = useState<GradeConfigDoc[]>([]);
+  const [products, setProducts] = useState<CanteenProductDoc[]>([]);
+  const [students, setStudents] = useState<StudentRecordDoc[]>([]);
+  const [enrollments, setEnrollments] = useState<EnrollmentRequestDoc[]>([]);
   const [orders, setOrders] = useState<CanteenOrderDoc[]>([]);
-  const [stockLogs, setStockLogs] = useState<StockMovementLogDoc[]>(INITIAL_STOCK_LOGS);
-  const [notifications, setNotifications] = useState<UserNotificationDoc[]>(INITIAL_NOTIFICATIONS);
+  const [stockLogs, setStockLogs] = useState<StockMovementLogDoc[]>([]);
+  const [notifications, setNotifications] = useState<UserNotificationDoc[]>([]);
+  const [documentAuditLogs, setDocumentAuditLogs] = useState<DocumentAuditLogDoc[]>([]);
   const [cart, setCart] = useState<CartItemState[]>([]);
 
-  const [directorPassword, setDirectorPasswordState] = useState<string>(() => {
-    try {
-      return localStorage.getItem('iest_director_pwd') || 'diretor123';
-    } catch {
-      return 'diretor123';
-    }
+  const [staffTokens, setStaffTokens] = useState<{
+    diretor: string | null;
+    cozinha: string | null;
+  }>({
+    diretor: null,
+    cozinha: null,
   });
 
-  const [canteenPassword, setCanteenPasswordState] = useState<string>(() => {
-    try {
-      return localStorage.getItem('iest_canteen_pwd') || 'cozinha123';
-    } catch {
-      return 'cozinha123';
-    }
-  });
+  const setStaffPortalToken = useCallback(
+    (portal: 'diretor' | 'cozinha', token: string | null) => {
+      setStaffTokens((prev) => ({ ...prev, [portal]: token }));
+    },
+    []
+  );
 
-  const setDirectorPassword = useCallback((pwd: string) => {
-    setDirectorPasswordState(pwd);
-    try {
-      localStorage.setItem('iest_director_pwd', pwd);
-    } catch {}
-  }, []);
-
-  const setCanteenPassword = useCallback((pwd: string) => {
-    setCanteenPasswordState(pwd);
-    try {
-      localStorage.setItem('iest_canteen_pwd', pwd);
-    } catch {}
-  }, []);
+  const changeStaffPortalPassword = useCallback(
+    async (
+      portal: 'diretor' | 'cozinha',
+      currentPassword: string,
+      newPassword: string
+    ): Promise<{ ok: boolean; message: string }> => {
+      const token = staffTokens[portal];
+      if (!token) {
+        return { ok: false, message: 'Sessão do portal expirada. Faça login novamente.' };
+      }
+      try {
+        const res = await fetch('/api/staff/change-password', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ portalType: portal, currentPassword, newPassword }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          return { ok: false, message: data.error || 'Falha ao alterar senha.' };
+        }
+        return { ok: true, message: data.message || 'Senha alterada com sucesso no servidor!' };
+      } catch {
+        return { ok: false, message: 'Erro de comunicação ao alterar a senha.' };
+      }
+    },
+    [staffTokens]
+  );
 
   const [operationalConfig, setOperationalConfig] = useState<OperationalConfig>({
-    schoolName: 'IEST — Instituto de Educação Superior e Básica',
-    academicYear: '2026 / 2027',
-    enrollmentPeriodLabel: '01/11/2026 a 20/01/2027',
+    schoolName: 'Instituto Educacional Santa Teresinha (IEST)',
+    academicYear: '2027',
+    enrollmentPeriodLabel: 'A definir pela Direção',
     morningOrderWindow: '06:30 às 10:30',
     afternoonOrderWindow: '11:30 às 15:45',
     reservationMinutes: 15,
     allowAuthorizedInPersonPayment: true,
-    lgpdDpoContact: 'dpo.privacidade@iest.edu.br',
+    lgpdDpoContact: '',
     dataRetentionMonths: 60,
   });
 
@@ -590,21 +311,28 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (existing) {
         return { ...existing, role: activeRole };
       }
-      const isBootstrapAdmin = firebaseUser.email === 'projetosescolaresngam@gmail.com';
       return {
         uid: firebaseUser.id,
-        name: firebaseUser.user_metadata?.full_name || firebaseUser.email || 'Usuário Supabase IEST',
+        name: firebaseUser.user_metadata?.full_name || firebaseUser.email || '',
         email: firebaseUser.email || '',
-        cpf: '328.451.908-22',
-        phone: '(11) 98765-4321',
-        role: isBootstrapAdmin ? activeRole : activeRole,
+        cpf: '',
+        phone: '',
+        role: activeRole,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
     }
 
-    const matchByRole = usersList.find((u) => u.role === activeRole);
-    return matchByRole || usersList[0];
+    return {
+      uid: '',
+      name: '',
+      email: '',
+      cpf: '',
+      phone: '',
+      role: activeRole,
+      createdAt: '',
+      updatedAt: '',
+    };
   }, [firebaseUser, usersList, activeRole]);
 
   const setActiveRole = useCallback((role: UserRole) => {
@@ -628,12 +356,17 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   useEffect(() => {
+    const activeToken = staffTokens.cozinha || staffTokens.diretor;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (activeToken) {
+      headers.Authorization = `Bearer ${activeToken}`;
+    }
     fetch('/api/stock/sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ products }),
     }).catch(() => {});
-  }, [products]);
+  }, [products, staffTokens.cozinha, staffTokens.diretor]);
 
   // Supabase Auth state listener
   useEffect(() => {
@@ -650,123 +383,516 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (user) {
         const isBootstrap = user.email === 'projetosescolaresngam@gmail.com';
         const defaultRole: UserRole = isBootstrap ? 'direcao' : 'responsavel';
-        setActiveRoleState(defaultRole);
-
-        const now = new Date().toISOString();
-        const userDoc: UserProfileDoc = {
-          uid: user.id,
-          name: (user.user_metadata?.full_name || 'Usuário IEST').slice(0, 120),
-          email: (user.email || 'usuario@iest.edu.br').slice(0, 160),
-          cpf: '328.451.908-22',
-          phone: '(11) 98765-4321',
-          role: defaultRole,
-          createdAt: now,
-          updatedAt: now,
-        };
 
         try {
-          await supabase.from('users').upsert([userDoc]);
+          const { data: existingProfile, error: fetchErr } = await supabase
+            .from('users')
+            .select('*')
+            .eq('uid', user.id)
+            .maybeSingle();
+
+          if (fetchErr) {
+            if (
+              fetchErr.code === '42501' ||
+              fetchErr.message?.toLowerCase().includes('permission denied')
+            ) {
+              console.warn('Supabase users permission warning:', fetchErr.message);
+            } else {
+              console.error('Supabase user fetch error:', fetchErr.message);
+            }
+          }
+
+          if (existingProfile) {
+            const resolvedRole: UserRole = isBootstrap
+              ? 'direcao'
+              : (existingProfile.role as UserRole) || 'responsavel';
+            setActiveRoleState(resolvedRole);
+            setUsersList((prev) => {
+              const others = prev.filter((u) => u.uid !== existingProfile.uid);
+              return [{ ...existingProfile, role: resolvedRole }, ...others];
+            });
+          } else if (!fetchErr) {
+            setActiveRoleState(defaultRole);
+            const now = new Date().toISOString();
+            const userDoc: UserProfileDoc = {
+              uid: user.id,
+              name: (user.user_metadata?.full_name || user.email || '').slice(0, 120),
+              email: (user.email || '').slice(0, 160),
+              cpf: '',
+              phone: '',
+              role: defaultRole,
+              createdAt: now,
+              updatedAt: now,
+            };
+
+            const { error: insertErr } = await supabase.from('users').upsert([userDoc]);
+            if (insertErr) {
+              if (
+                insertErr.code === '42501' ||
+                insertErr.message?.toLowerCase().includes('permission denied')
+              ) {
+                console.warn('Supabase user upsert permission warning:', insertErr.message);
+              } else {
+                console.error('Supabase user upsert error:', insertErr.message);
+              }
+            } else {
+              setUsersList((prev) => {
+                const others = prev.filter((u) => u.uid !== userDoc.uid);
+                return [userDoc, ...others];
+              });
+            }
+          } else {
+            setActiveRoleState(defaultRole);
+          }
         } catch (error) {
-          console.error('Supabase user upsert error:', error);
+          console.error('Supabase auth profile sync error:', error);
         }
+      } else {
+        setActiveRoleState('responsavel');
+        setStudents([]);
+        setEnrollments([]);
+        setOrders([]);
+        setUsersList([]);
+        setNotifications([]);
       }
     });
 
     return () => subscription.unsubscribe();
   }, []);
 
-  // Fetch Supabase data on mount / auth ready
-  useEffect(() => {
-    if (!authReady) return;
+  const formatSupabaseActionError = (err: { message?: string; code?: string } | null | undefined, action: string): string => {
+    const raw = err?.message || '';
+    if (
+      raw.toLowerCase().includes('row-level security') ||
+      raw.toLowerCase().includes('permission denied') ||
+      err?.code === '42501'
+    ) {
+      return `Permissão negada no Supabase (RLS) para ${action}. Verifique se sua conta autenticada possui o perfil autorizado (${activeRole}).`;
+    }
+    return raw ? `Erro ao ${action} no Supabase: ${raw}` : `Não foi possível ${action} no Supabase.`;
+  };
 
-    const loadData = async () => {
+  // Fetch all authorized tables from Supabase
+  const refreshDataFromSupabase = useCallback(async () => {
+    setSyncingData(true);
+    try {
       try {
-        const { data: gradesData, error: gradesErr } = await supabase.from('grades').select('*');
-        if (!gradesErr && gradesData && gradesData.length > 0) {
+        const { data: gradesData, error: gradesErr } = await supabase
+          .from('grades')
+          .select('*')
+          .order('name', { ascending: true });
+        if (gradesErr) {
+          console.error('Supabase grades load error:', gradesErr.message);
+        } else if (gradesData) {
           setGrades(gradesData);
         }
       } catch {}
 
       try {
-        const { data: prodData, error: prodErr } = await supabase.from('products').select('*');
-        if (!prodErr && prodData && prodData.length > 0) {
-          setProducts(prodData);
+        const { data: prodData, error: prodErr } = await supabase
+          .from('products')
+          .select('*')
+          .order('name', { ascending: true });
+        if (prodErr) {
+          console.error('Supabase products load error:', prodErr.message);
+        } else if (prodData) {
+          setProducts(
+            prodData.map((p: CanteenProductDoc) => ({
+              ...p,
+              imageUrl: resolveBundledProductImageUrl(p.imageUrl),
+            }))
+          );
         }
       } catch {}
 
-      if (firebaseUser) {
-        const isBootstrapAdmin = firebaseUser.email === 'projetosescolaresngam@gmail.com';
-        try {
-          let enrQuery = supabase.from('enrollments').select('*');
-          if (!isBootstrapAdmin) {
-            enrQuery = enrQuery.eq('guardianUid', firebaseUser.id);
-          }
-          const { data: enrData, error: enrErr } = await enrQuery;
-          if (!enrErr && enrData && enrData.length > 0) {
-            setEnrollments(enrData);
-          }
-        } catch {}
+      try {
+        const { data: cfgData, error: cfgErr } = await supabase
+          .from('operational_config')
+          .select('*')
+          .eq('id', 'default')
+          .maybeSingle();
+        if (!cfgErr && cfgData) {
+          setOperationalConfig((prev) => ({
+            ...prev,
+            schoolName: cfgData.schoolName || prev.schoolName,
+            academicYear: cfgData.academicYear || prev.academicYear,
+            enrollmentPeriodLabel: cfgData.enrollmentPeriodLabel || prev.enrollmentPeriodLabel,
+            morningOrderWindow: cfgData.morningOrderWindow || prev.morningOrderWindow,
+            afternoonOrderWindow: cfgData.afternoonOrderWindow || prev.afternoonOrderWindow,
+            reservationMinutes:
+              typeof cfgData.reservationMinutes === 'number'
+                ? cfgData.reservationMinutes
+                : prev.reservationMinutes,
+            allowAuthorizedInPersonPayment:
+              typeof cfgData.allowAuthorizedInPersonPayment === 'boolean'
+                ? cfgData.allowAuthorizedInPersonPayment
+                : prev.allowAuthorizedInPersonPayment,
+            lgpdDpoContact: cfgData.lgpdDpoContact ?? prev.lgpdDpoContact,
+            dataRetentionMonths:
+              typeof cfgData.dataRetentionMonths === 'number'
+                ? cfgData.dataRetentionMonths
+                : prev.dataRetentionMonths,
+          }));
+        }
+      } catch {}
 
+      if (!firebaseUser) {
+        setStockLogs([]);
+        setStudents([]);
+        setEnrollments([]);
+        setOrders([]);
+        setUsersList([]);
+        setNotifications([]);
+        return;
+      }
+
+      const isBootstrapAdmin = firebaseUser.email === 'projetosescolaresngam@gmail.com';
+      let effectiveRole: UserRole = isBootstrapAdmin ? 'direcao' : 'responsavel';
+
+      try {
+        const { data: selfProfile } = await supabase
+          .from('users')
+          .select('role')
+          .eq('uid', firebaseUser.id)
+          .maybeSingle();
+        if (selfProfile?.role && !isBootstrapAdmin) {
+          effectiveRole = selfProfile.role as UserRole;
+        }
+      } catch {}
+
+      setActiveRoleState(effectiveRole);
+
+      const isPermDenied = (err?: { code?: string; message?: string } | null) =>
+        err?.code === '42501' || Boolean(err?.message?.toLowerCase().includes('permission denied'));
+
+      const isStaff =
+        effectiveRole === 'direcao' ||
+        effectiveRole === 'secretaria' ||
+        effectiveRole === 'cozinheira';
+
+      if (isStaff) {
         try {
-          let ordQuery = supabase.from('orders').select('*');
-          if (!isBootstrapAdmin) {
-            ordQuery = ordQuery.eq('guardianUid', firebaseUser.id);
-          }
-          const { data: ordData, error: ordErr } = await ordQuery;
-          if (!ordErr && ordData && ordData.length > 0) {
-            setOrders(ordData);
+          const { data: logsData, error: logsErr } = await supabase
+            .from('stock_logs')
+            .select('*')
+            .order('createdAt', { ascending: false });
+          if (logsErr) {
+            if (isPermDenied(logsErr)) {
+              console.warn('Supabase stock_logs permission warning:', logsErr.message);
+            } else {
+              console.error('Supabase stock_logs load error:', logsErr.message);
+            }
+          } else if (logsData) {
+            setStockLogs(logsData);
           }
         } catch {}
       }
-    };
 
-    loadData();
-  }, [authReady, firebaseUser]);
+      try {
+        let stuQuery = supabase.from('students').select('*').order('createdAt', { ascending: false });
+        if (!isStaff) {
+          stuQuery = stuQuery.eq('guardianUid', firebaseUser.id);
+        }
+        const { data: stuData, error: stuErr } = await stuQuery;
+        if (stuErr) {
+          if (isPermDenied(stuErr)) {
+            console.warn('Supabase students permission warning:', stuErr.message);
+          } else {
+            console.error('Supabase students load error:', stuErr.message);
+          }
+        } else if (stuData) {
+          setStudents(stuData);
+        }
+      } catch {}
+
+      if (effectiveRole !== 'cozinheira') {
+        try {
+          let enrQuery = supabase.from('enrollments').select('*').order('createdAt', { ascending: false });
+          if (effectiveRole === 'responsavel') {
+            enrQuery = enrQuery.eq('guardianUid', firebaseUser.id);
+          }
+          const { data: enrData, error: enrErr } = await enrQuery;
+          if (enrErr) {
+            if (isPermDenied(enrErr)) {
+              console.warn('Supabase enrollments permission warning:', enrErr.message);
+            } else {
+              console.error('Supabase enrollments load error:', enrErr.message);
+            }
+          } else if (enrData) {
+            setEnrollments(enrData);
+          }
+        } catch {}
+      }
+
+      try {
+        let ordQuery = supabase.from('orders').select('*').order('createdAt', { ascending: false });
+        if (effectiveRole !== 'direcao' && effectiveRole !== 'cozinheira') {
+          ordQuery = ordQuery.eq('guardianUid', firebaseUser.id);
+        }
+        const { data: ordData, error: ordErr } = await ordQuery;
+        if (ordErr) {
+          if (isPermDenied(ordErr)) {
+            console.warn(
+              'Supabase orders permission warning (execute supabase_fix_permissions.sql no SQL Editor):',
+              ordErr.message
+            );
+          } else {
+            console.error('Supabase orders load error:', ordErr.message);
+          }
+        } else if (ordData) {
+          setOrders(ordData);
+        }
+      } catch {}
+
+      try {
+        let usrQuery = supabase.from('users').select('*').order('name', { ascending: true });
+        if (effectiveRole !== 'direcao' && effectiveRole !== 'secretaria') {
+          usrQuery = usrQuery.eq('uid', firebaseUser.id);
+        }
+        const { data: usrData, error: usrErr } = await usrQuery;
+        if (usrErr) {
+          if (isPermDenied(usrErr)) {
+            console.warn(
+              'Supabase users permission warning (execute supabase_fix_permissions.sql no SQL Editor):',
+              usrErr.message
+            );
+          } else {
+            console.error('Supabase users load error:', usrErr.message);
+          }
+        } else if (usrData) {
+          setUsersList(usrData);
+        }
+      } catch {}
+
+      try {
+        const { data: notifData, error: notifErr } = await supabase
+          .from('notifications')
+          .select('*')
+          .eq('targetUid', firebaseUser.id)
+          .order('createdAt', { ascending: false });
+        if (!notifErr && notifData) {
+          setNotifications(notifData);
+        }
+      } catch {}
+
+      if (effectiveRole !== 'cozinheira') {
+        try {
+          const { data: auditData, error: auditErr } = await supabase
+            .from('document_audit_logs')
+            .select('*')
+            .order('createdAt', { ascending: false })
+            .limit(100);
+          if (!auditErr && auditData) {
+            setDocumentAuditLogs(auditData as DocumentAuditLogDoc[]);
+          }
+        } catch {}
+      } else {
+        setDocumentAuditLogs([]);
+      }
+    } finally {
+      setSyncingData(false);
+    }
+  }, [firebaseUser]);
+
+  // Initial load + Supabase Realtime synchronization across all tables
+  useEffect(() => {
+    if (!authReady) return;
+    refreshDataFromSupabase();
+
+    const channel = supabase
+      .channel(`iest-realtime-${firebaseUser?.id || 'anon'}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'grades' }, () => {
+        refreshDataFromSupabase();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, () => {
+        refreshDataFromSupabase();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'operational_config' }, () => {
+        refreshDataFromSupabase();
+      });
+
+    if (firebaseUser) {
+      channel
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, () => {
+          refreshDataFromSupabase();
+        })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'enrollments' }, () => {
+          refreshDataFromSupabase();
+        })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
+          refreshDataFromSupabase();
+        })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_logs' }, () => {
+          refreshDataFromSupabase();
+        })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, () => {
+          refreshDataFromSupabase();
+        })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, () => {
+          refreshDataFromSupabase();
+        });
+    }
+
+    channel.subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [authReady, firebaseUser, refreshDataFromSupabase]);
 
   const loginWithGoogle = async () => {
-    await supabase.auth.signInWithOAuth({
+    const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
         redirectTo: window.location.origin,
       },
     });
+    if (error) {
+      console.error('Supabase Google login error:', error.message);
+      throw error;
+    }
+  };
+
+  const loginWithEmailPassword = async (
+    email: string,
+    password: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !password) {
+      return { ok: false, message: 'Informe seu e-mail e sua senha para entrar.' };
+    }
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: cleanEmail,
+      password,
+    });
+    if (error) {
+      const msg = error.message.toLowerCase();
+      if (msg.includes('invalid login credentials')) {
+        return { ok: false, message: 'E-mail ou senha inválidos. Verifique seus dados.' };
+      }
+      if (msg.includes('email not confirmed')) {
+        return {
+          ok: false,
+          message: 'Confirme seu e-mail pelo link enviado antes de acessar sua conta.',
+        };
+      }
+      return { ok: false, message: `Não foi possível entrar: ${error.message}` };
+    }
+    if (data.user) {
+      setFirebaseUser(data.user);
+    }
+    return { ok: true, message: 'Sessão conectada com sucesso no Supabase!' };
+  };
+
+  const registerWithEmailPassword = async (
+    email: string,
+    password: string,
+    fullName: string
+  ): Promise<{ ok: boolean; message: string; needsEmailConfirmation?: boolean }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanName = fullName.trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      return { ok: false, message: 'Informe um endereço de e-mail válido.' };
+    }
+    if (password.length < 6) {
+      return { ok: false, message: 'A senha deve ter no mínimo 6 caracteres.' };
+    }
+    const { data, error } = await supabase.auth.signUp({
+      email: cleanEmail,
+      password,
+      options: {
+        emailRedirectTo: window.location.origin,
+        data: { full_name: cleanName || cleanEmail },
+      },
+    });
+    if (error) {
+      return { ok: false, message: `Não foi possível criar a conta: ${error.message}` };
+    }
+    if (data.user && !data.session) {
+      return {
+        ok: true,
+        needsEmailConfirmation: true,
+        message:
+          'Conta cadastrada! Enviamos um link de confirmação para o seu e-mail. Confirme-o antes de fazer login.',
+      };
+    }
+    if (data.user) {
+      setFirebaseUser(data.user);
+    }
+    return { ok: true, message: 'Conta criada e conectada com sucesso!' };
+  };
+
+  const sendMagicLink = async (email: string): Promise<{ ok: boolean; message: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      return { ok: false, message: 'Informe um e-mail válido para receber o link de acesso.' };
+    }
+    const { error } = await supabase.auth.signInWithOtp({
+      email: cleanEmail,
+      options: {
+        emailRedirectTo: window.location.origin,
+      },
+    });
+    if (error) {
+      return { ok: false, message: `Erro ao enviar link de acesso: ${error.message}` };
+    }
+    return {
+      ok: true,
+      message: `Link de acesso enviado para ${cleanEmail}. Verifique sua caixa de entrada ou spam.`,
+    };
   };
 
   const logoutUser = async () => {
     await supabase.auth.signOut({ scope: 'global' });
     setFirebaseUser(null);
     setActiveRoleState('responsavel');
+    setStudents([]);
+    setEnrollments([]);
+    setOrders([]);
+    setUsersList([]);
+    setStockLogs([]);
+    setNotifications([]);
+    setDocumentAuditLogs([]);
   };
 
-  const updateGuardianProfile = async (updates: { name: string; cpf: string; phone: string }) => {
+  const updateGuardianProfile = async (updates: {
+    name: string;
+    cpf: string;
+    phone: string;
+  }): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        message: 'Conecte sua conta antes de salvar seus dados no Supabase.',
+      };
+    }
+
     const now = new Date().toISOString();
     const updatedUser: UserProfileDoc = {
       ...currentUser,
+      uid: firebaseUser.id,
+      email: currentUser.email || firebaseUser.email || '',
       name: updates.name.trim().slice(0, 120),
       cpf: updates.cpf.trim().slice(0, 20),
       phone: updates.phone.trim().slice(0, 30),
       updatedAt: now,
     };
 
-    setUsersList((prev) =>
-      prev.map((u) => (u.uid === currentUser.uid ? updatedUser : u))
-    );
+    const { error } = await supabase
+      .from('users')
+      .upsert([updatedUser], { onConflict: 'uid' });
 
-    if (firebaseUser) {
-      try {
-        await supabase
-          .from('users')
-          .update({
-            name: updatedUser.name,
-            cpf: updatedUser.cpf,
-            phone: updatedUser.phone,
-            updatedAt: now,
-          })
-          .eq('uid', firebaseUser.id);
-      } catch (error) {
-        console.error('Supabase user update error:', error);
-      }
+    if (error) {
+      return { ok: false, message: formatSupabaseActionError(error, 'atualizar perfil') };
     }
+
+    setUsersList((prev) => {
+      const exists = prev.some((u) => u.uid === firebaseUser.id);
+      if (!exists) return [updatedUser, ...prev];
+      return prev.map((u) => (u.uid === firebaseUser.id ? updatedUser : u));
+    });
+
+    return { ok: true, message: 'Seus dados de contato foram salvos no Supabase com sucesso!' };
   };
 
   // Cart Functions
@@ -834,6 +960,13 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     paymentMethod: PaymentMethod;
     notes: string;
   }): Promise<{ ok: boolean; order?: CanteenOrderDoc; error?: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        error: 'Entre na sua conta antes de finalizar o pedido para salvar no Supabase.',
+      };
+    }
+
     if (cart.length === 0) {
       return { ok: false, error: 'Adicione pelo menos um alimento ao carrinho antes de finalizar.' };
     }
@@ -844,7 +977,7 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
 
     const orderSeq = String(1000 + orders.length + 1);
-    const orderNumber = `PED-2026-${orderSeq}`;
+    const orderNumber = `PED-${new Date().getFullYear()}-${orderSeq}`;
     const orderId = `ord-${Date.now()}-${orderSeq}`;
 
     try {
@@ -886,11 +1019,11 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         subtotal: Number((c.product.price * c.quantity).toFixed(2)),
       }));
 
-      const productionDate = cart[0].product.productionDate || '2026-11-05';
+      const productionDate = cart[0].product.productionDate || new Date().toISOString().slice(0, 10);
       const newOrder: CanteenOrderDoc = {
         orderId,
         orderNumber,
-        guardianUid: currentUser.uid,
+        guardianUid: firebaseUser.id,
         guardianName: currentUser.name.slice(0, 120),
         studentId: student.studentId,
         studentName: student.fullName.slice(0, 120),
@@ -938,7 +1071,7 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           movementType: 'reserva',
           deltaQty: -li.quantity,
           resultingAvailableQty: upProd ? upProd.availableQty : 0,
-          actorUid: currentUser.uid,
+          actorUid: firebaseUser.id,
           actorName: currentUser.name.slice(0, 120),
           reason: `Reserva temporária do pedido ${orderNumber} para ${student.fullName}.`.slice(
             0,
@@ -948,16 +1081,9 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         };
       });
 
-      setProducts((prev) =>
-        prev.map((p) => (updatedMap.has(p.productId) ? updatedMap.get(p.productId)! : p))
-      );
-      setOrders((prev) => [newOrder, ...prev]);
-      setStockLogs((prev) => [...newLogs, ...prev]);
-      setCart([]);
-
       const notif: UserNotificationDoc = {
         notificationId: `notif-ord-${Date.now()}`,
-        targetUid: currentUser.uid,
+        targetUid: firebaseUser.id,
         title: `Pedido ${orderNumber} registrado — Aguardando confirmação`,
         message: `Estoque reservado por 15 minutos para ${student.fullName}. Conclua o pagamento via ${
           params.paymentMethod === 'pix'
@@ -967,20 +1093,43 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               : 'Cartão (Checkout Pro)'
         }.`,
         category: 'cantina',
-        channelStatus: 'Portal Supabase em Tempo Real',
+        channelStatus: 'Supabase Realtime',
         read: false,
         createdAt: now,
       };
-      setNotifications((prev) => [notif, ...prev]);
 
-      try {
-        await supabase.from('orders').upsert([newOrder]);
-        for (const [, upProd] of updatedMap.entries()) {
-          await supabase.from('products').upsert([upProd]);
-        }
-      } catch (err) {
-        console.error('Supabase order create error:', err);
+      const { error: orderErr } = await supabase.from('orders').upsert([newOrder]);
+      if (orderErr) {
+        return {
+          ok: false,
+          error: formatSupabaseActionError(orderErr, 'registrar pedido'),
+        };
       }
+
+      for (const [, upProd] of updatedMap.entries()) {
+        const { error: prodErr } = await supabase.from('products').upsert([upProd]);
+        if (prodErr) {
+          console.error('Supabase product stock sync error:', prodErr.message);
+        }
+      }
+      if (newLogs.length > 0) {
+        const { error: logsErr } = await supabase.from('stock_logs').upsert(newLogs);
+        if (logsErr) {
+          console.error('Supabase order stock_logs error:', logsErr.message);
+        }
+      }
+      const { error: notifErr } = await supabase.from('notifications').upsert([notif]);
+      if (notifErr) {
+        console.error('Supabase notification insert error:', notifErr.message);
+      }
+
+      setProducts((prev) =>
+        prev.map((p) => (updatedMap.has(p.productId) ? updatedMap.get(p.productId)! : p))
+      );
+      setOrders((prev) => [newOrder, ...prev]);
+      setStockLogs((prev) => [...newLogs, ...prev]);
+      setNotifications((prev) => [notif, ...prev]);
+      setCart([]);
 
       return { ok: true, order: newOrder };
     } catch (error: any) {
@@ -994,6 +1143,13 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const confirmOrderPaymentWebhook = async (
     orderId: string
   ): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        message: 'Conecte sua conta (Supabase Auth) para confirmar pagamentos.',
+      };
+    }
+
     const targetOrder = orders.find((o) => o.orderId === orderId);
     if (!targetOrder) {
       return { ok: false, message: 'Pedido não localizado.' };
@@ -1002,76 +1158,118 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return { ok: false, message: 'Este pagamento já foi confirmado anteriormente.' };
     }
 
+    const activeStaffToken = staffTokens.cozinha || staffTokens.diretor;
     try {
-      await fetch('/api/webhooks/mercadopago', {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (activeStaffToken) {
+        headers.Authorization = `Bearer ${activeStaffToken}`;
+      }
+      const confirmRes = await fetch('/api/payments/confirm-manual', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
-          id: `evt-confirm-${orderId}`,
-          action: 'payment.updated',
-          source: 'homologacao_panel',
           transactionId: targetOrder.mpTransactionId,
-          status: 'confirmado',
         }),
       });
-    } catch {}
+      if (!confirmRes.ok) {
+        const errBody = await confirmRes.json().catch(() => ({}));
+        return {
+          ok: false,
+          message:
+            errBody.error ||
+            'Confirmação manual bloqueada. Utilize o painel autenticado da Cozinha/Direção ou aguarde o Webhook oficial.',
+        };
+      }
+    } catch {
+      return { ok: false, message: 'Erro de comunicação ao confirmar pagamento.' };
+    }
 
     const now = new Date().toISOString();
     const items: OrderLineItem[] = JSON.parse(targetOrder.itemsSummary || '[]');
     const confirmLogs: StockMovementLogDoc[] = [];
 
-    setProducts((prev) =>
-      prev.map((prod) => {
-        const item = items.find((i) => i.productId === prod.productId);
-        if (!item) return prod;
-        const calc = calculateStockAfterPaymentConfirm(prod, item.quantity);
-        const updated: CanteenProductDoc = {
-          ...prod,
-          reservedQty: calc.reservedQty,
-          soldQty: calc.soldQty,
-          availableQty: calc.availableQty,
-          updatedAt: now,
-        };
-        confirmLogs.push({
-          logId: `log-paid-${Date.now()}-${prod.productId}`,
-          productId: prod.productId,
-          productName: prod.name,
-          productionDate: prod.productionDate,
-          shift: prod.shift,
-          movementType: 'venda_confirmada',
-          deltaQty: 0,
-          resultingAvailableQty: updated.availableQty,
-          actorUid: currentUser.uid,
-          actorName: 'Webhook Mercado Pago',
-          reason: `Pagamento confirmado do pedido ${targetOrder.orderNumber}.`,
-          createdAt: now,
-        });
-        return updated;
-      })
-    );
+    const updatedConfirmProducts: CanteenProductDoc[] = [];
+    const nextProductsConfirm = products.map((prod) => {
+      const item = items.find((i) => i.productId === prod.productId);
+      if (!item) return prod;
+      const calc = calculateStockAfterPaymentConfirm(prod, item.quantity);
+      const updated: CanteenProductDoc = {
+        ...prod,
+        reservedQty: calc.reservedQty,
+        soldQty: calc.soldQty,
+        availableQty: calc.availableQty,
+        updatedAt: now,
+      };
+      updatedConfirmProducts.push(updated);
+      confirmLogs.push({
+        logId: `log-paid-${Date.now()}-${prod.productId}`,
+        productId: prod.productId,
+        productName: prod.name,
+        productionDate: prod.productionDate,
+        shift: prod.shift,
+        movementType: 'venda_confirmada',
+        deltaQty: 0,
+        resultingAvailableQty: updated.availableQty,
+        actorUid: firebaseUser.id,
+        actorName: currentUser.name || 'Equipe Cantina',
+        reason: `Pagamento confirmado do pedido ${targetOrder.orderNumber}.`,
+        createdAt: now,
+      });
+      return updated;
+    });
 
+    const { error } = await supabase
+      .from('orders')
+      .update({ paymentStatus: 'confirmado', prepStatus: 'confirmado', updatedAt: now })
+      .eq('orderId', orderId);
+
+    if (error) {
+      return {
+        ok: false,
+        message: formatSupabaseActionError(error, 'confirmar pagamento do pedido'),
+      };
+    }
+
+    if (updatedConfirmProducts.length > 0) {
+      const { error: prodErr } = await supabase.from('products').upsert(updatedConfirmProducts);
+      if (prodErr) {
+        console.error('Supabase confirm product stock error:', prodErr.message);
+      }
+    }
+    if (confirmLogs.length > 0) {
+      const { error: logErr } = await supabase.from('stock_logs').upsert(confirmLogs);
+      if (logErr) {
+        console.error('Supabase confirm stock_logs error:', logErr.message);
+      }
+    }
+
+    if (targetOrder.guardianUid) {
+      const paidNotif: UserNotificationDoc = {
+        notificationId: `notif-paid-${Date.now()}`,
+        targetUid: targetOrder.guardianUid,
+        title: `Pagamento do pedido ${targetOrder.orderNumber} confirmado!`,
+        message: `O pedido para ${targetOrder.studentName} entrou na fila da cozinha.`,
+        category: 'cantina',
+        channelStatus: 'Supabase Realtime',
+        read: false,
+        createdAt: now,
+      };
+      await supabase.from('notifications').upsert([paidNotif]);
+    }
+
+    setProducts(nextProductsConfirm);
     const updatedOrder: CanteenOrderDoc = {
       ...targetOrder,
       paymentStatus: 'confirmado',
       prepStatus: 'confirmado',
       updatedAt: now,
     };
-
     setOrders((prev) => prev.map((o) => (o.orderId === orderId ? updatedOrder : o)));
     setStockLogs((prev) => [...confirmLogs, ...prev]);
 
-    try {
-      await supabase
-        .from('orders')
-        .update({ paymentStatus: 'confirmado', prepStatus: 'confirmado', updatedAt: now })
-        .eq('orderId', orderId);
-    } catch (err) {
-      console.error('Supabase payment confirm error:', err);
-    }
-
     return {
       ok: true,
-      message: `Pagamento do pedido ${targetOrder.orderNumber} confirmado com sucesso!`,
+      message: `Pagamento do pedido ${targetOrder.orderNumber} confirmado e salvo no Supabase!`,
     };
   };
 
@@ -1079,6 +1277,13 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     orderId: string,
     reasonType: 'cancelado' | 'expirado' | 'estornado'
   ): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        message: 'Conecte sua conta (Supabase Auth) para cancelar ou estornar pedidos no Supabase.',
+      };
+    }
+
     const targetOrder = orders.find((o) => o.orderId === orderId);
     if (!targetOrder) {
       return { ok: false, message: 'Pedido não encontrado.' };
@@ -1087,47 +1292,73 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const now = new Date().toISOString();
     const items: OrderLineItem[] = JSON.parse(targetOrder.itemsSummary || '[]');
     const releaseLogs: StockMovementLogDoc[] = [];
+    const updatedReleaseProducts: CanteenProductDoc[] = [];
 
-    setProducts((prev) =>
-      prev.map((prod) => {
-        const item = items.find((i) => i.productId === prod.productId);
-        if (!item) return prod;
-        const calc = calculateStockAfterCancelOrExpire(
-          prod,
-          item.quantity,
-          targetOrder.paymentStatus,
-          targetOrder.stockReleased,
-          reasonType === 'expirado'
-        );
-        if (!calc.ok) return prod;
+    const nextProductsCancel = products.map((prod) => {
+      const item = items.find((i) => i.productId === prod.productId);
+      if (!item) return prod;
+      const calc = calculateStockAfterCancelOrExpire(
+        prod,
+        item.quantity,
+        targetOrder.paymentStatus,
+        targetOrder.stockReleased,
+        reasonType === 'expirado'
+      );
+      if (!calc.ok) return prod;
 
-        const nextProd: CanteenProductDoc = {
-          ...prod,
-          reservedQty: calc.reservedQty,
-          soldQty: calc.soldQty,
-          availableQty: calc.availableQty,
-          updatedAt: now,
-        };
+      const nextProd: CanteenProductDoc = {
+        ...prod,
+        reservedQty: calc.reservedQty,
+        soldQty: calc.soldQty,
+        availableQty: calc.availableQty,
+        updatedAt: now,
+      };
+      updatedReleaseProducts.push(nextProd);
 
-        releaseLogs.push({
-          logId: `log-rel-${Date.now()}-${prod.productId}`,
-          productId: prod.productId,
-          productName: prod.name,
-          productionDate: prod.productionDate,
-          shift: prod.shift,
-          movementType: reasonType === 'expirado' ? 'liberacao_expiracao' : 'cancelamento',
-          deltaQty: item.quantity,
-          resultingAvailableQty: nextProd.availableQty,
-          actorUid: currentUser.uid,
-          actorName: currentUser.name,
-          reason: `Estoque recomposto por ${reasonType} do pedido ${targetOrder.orderNumber}.`,
-          createdAt: now,
-        });
+      releaseLogs.push({
+        logId: `log-rel-${Date.now()}-${prod.productId}`,
+        productId: prod.productId,
+        productName: prod.name,
+        productionDate: prod.productionDate,
+        shift: prod.shift,
+        movementType: reasonType === 'expirado' ? 'liberacao_expiracao' : 'cancelamento',
+        deltaQty: item.quantity,
+        resultingAvailableQty: nextProd.availableQty,
+        actorUid: firebaseUser.id,
+        actorName: currentUser.name,
+        reason: `Estoque recomposto por ${reasonType} do pedido ${targetOrder.orderNumber}.`,
+        createdAt: now,
+      });
 
-        return nextProd;
-      })
-    );
+      return nextProd;
+    });
 
+    const { error } = await supabase
+      .from('orders')
+      .update({ paymentStatus: reasonType, prepStatus: 'cancelado', stockReleased: true, updatedAt: now })
+      .eq('orderId', orderId);
+
+    if (error) {
+      return {
+        ok: false,
+        message: formatSupabaseActionError(error, 'cancelar pedido'),
+      };
+    }
+
+    if (updatedReleaseProducts.length > 0) {
+      const { error: prodErr } = await supabase.from('products').upsert(updatedReleaseProducts);
+      if (prodErr) {
+        console.error('Supabase release product stock error:', prodErr.message);
+      }
+    }
+    if (releaseLogs.length > 0) {
+      const { error: logErr } = await supabase.from('stock_logs').upsert(releaseLogs);
+      if (logErr) {
+        console.error('Supabase release stock_logs error:', logErr.message);
+      }
+    }
+
+    setProducts(nextProductsCancel);
     const updatedOrder: CanteenOrderDoc = {
       ...targetOrder,
       paymentStatus: reasonType,
@@ -1135,22 +1366,12 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       stockReleased: true,
       updatedAt: now,
     };
-
     setOrders((prev) => prev.map((o) => (o.orderId === orderId ? updatedOrder : o)));
     setStockLogs((prev) => [...releaseLogs, ...prev]);
 
-    try {
-      await supabase
-        .from('orders')
-        .update({ paymentStatus: reasonType, prepStatus: 'cancelado', stockReleased: true, updatedAt: now })
-        .eq('orderId', orderId);
-    } catch (err) {
-      console.error('Supabase cancel order error:', err);
-    }
-
     return {
       ok: true,
-      message: `Pedido ${targetOrder.orderNumber} marcado como ${reasonType}.`,
+      message: `Pedido ${targetOrder.orderNumber} marcado como ${reasonType} no Supabase.`,
     };
   };
 
@@ -1158,30 +1379,56 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     orderId: string,
     nextPrepStatus: PrepStatus
   ): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        message: 'Conecte sua conta (Supabase Auth) (perfil Cozinha/Direção) para atualizar pedidos no Supabase.',
+      };
+    }
+
     const targetOrder = orders.find((o) => o.orderId === orderId);
     if (!targetOrder) {
       return { ok: false, message: 'Pedido não encontrado.' };
     }
 
     const now = new Date().toISOString();
+    const { error } = await supabase
+      .from('orders')
+      .update({ prepStatus: nextPrepStatus, updatedAt: now })
+      .eq('orderId', orderId);
+
+    if (error) {
+      return {
+        ok: false,
+        message: formatSupabaseActionError(error, 'atualizar preparo do pedido'),
+      };
+    }
+
+    if (nextPrepStatus === 'pronto_retirada' && targetOrder.guardianUid) {
+      const readyNotif: UserNotificationDoc = {
+        notificationId: `notif-ready-${Date.now()}`,
+        targetUid: targetOrder.guardianUid,
+        title: `Lanche pronto para retirada — Pedido ${targetOrder.orderNumber}`,
+        message: `O lanche de ${targetOrder.studentName} já está pronto no balcão da cantina!`,
+        category: 'cantina',
+        channelStatus: 'Supabase Realtime',
+        read: false,
+        createdAt: now,
+      };
+      await supabase.from('notifications').upsert([readyNotif]);
+    }
+
     const updatedOrder: CanteenOrderDoc = {
       ...targetOrder,
       prepStatus: nextPrepStatus,
       updatedAt: now,
     };
-
     setOrders((prev) => prev.map((o) => (o.orderId === orderId ? updatedOrder : o)));
 
-    try {
-      await supabase
-        .from('orders')
-        .update({ prepStatus: nextPrepStatus, updatedAt: now })
-        .eq('orderId', orderId);
-    } catch (err) {
-      console.error('Supabase prep status error:', err);
-    }
-
-    return { ok: true, message: `Pedido ${targetOrder.orderNumber} atualizado para: ${nextPrepStatus}.` };
+    return {
+      ok: true,
+      message: `Pedido ${targetOrder.orderNumber} salvo no Supabase como: ${nextPrepStatus}.`,
+    };
   };
 
   const saveCanteenProduct = async (
@@ -1190,6 +1437,13 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       'productId' | 'reservedQty' | 'soldQty' | 'availableQty' | 'updatedAt'
     > & { productId?: string }
   ): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        message: 'Conecte sua conta (Supabase Auth) (perfil Cozinha/Direção) para salvar no Supabase.',
+      };
+    }
+
     const now = new Date().toISOString();
     const productId = productData.productId || `prod-${Date.now()}`;
     const existing = products.find((p) => p.productId === productId);
@@ -1209,6 +1463,11 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updatedAt: now,
     };
 
+    const { error } = await supabase.from('products').upsert([savedProd]);
+    if (error) {
+      return { ok: false, message: formatSupabaseActionError(error, 'salvar alimento no cardápio') };
+    }
+
     setProducts((prev) => {
       const idx = prev.findIndex((p) => p.productId === productId);
       if (idx >= 0) {
@@ -1219,34 +1478,35 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return [savedProd, ...prev];
     });
 
-    try {
-      await supabase.from('products').upsert([savedProd]);
-    } catch (err) {
-      console.error('Supabase save product error:', err);
-    }
-
-    return { ok: true, message: `Alimento "${savedProd.name}" salvo com sucesso no cardápio!` };
+    return { ok: true, message: `Alimento "${savedProd.name}" salvo no Supabase com sucesso!` };
   };
 
   const toggleProductPauseOrActive = async (
     productId: string,
     field: 'paused' | 'active',
     value: boolean
-  ) => {
-    setProducts((prev) =>
-      prev.map((p) => (p.productId === productId ? { ...p, [field]: value, updatedAt: new Date().toISOString() } : p))
-    );
-    const target = products.find((p) => p.productId === productId);
-    if (target) {
-      try {
-        await supabase
-          .from('products')
-          .update({ [field]: value, updatedAt: new Date().toISOString() })
-          .eq('productId', productId);
-      } catch (err) {
-        console.error('Supabase toggle product error:', err);
-      }
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        message: 'Conecte sua conta (Supabase Auth) (perfil Cozinha/Direção) para alterar o cardápio.',
+      };
     }
+
+    const now = new Date().toISOString();
+    const { error } = await supabase
+      .from('products')
+      .update({ [field]: value, updatedAt: now })
+      .eq('productId', productId);
+
+    if (error) {
+      return { ok: false, message: formatSupabaseActionError(error, 'atualizar disponibilidade do item') };
+    }
+
+    setProducts((prev) =>
+      prev.map((p) => (p.productId === productId ? { ...p, [field]: value, updatedAt: now } : p))
+    );
+    return { ok: true, message: 'Disponibilidade do alimento atualizada no Supabase.' };
   };
 
   const adjustProductStock = async (
@@ -1255,6 +1515,13 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     deltaQty: number,
     reason: string
   ): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        message: 'Conecte sua conta (Supabase Auth) (perfil Cozinha/Direção) para salvar ajustes de estoque.',
+      };
+    }
+
     const target = products.find((p) => p.productId === productId);
     if (!target) {
       return { ok: false, message: 'Produto não encontrado.' };
@@ -1282,23 +1549,26 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       movementType,
       deltaQty: movementType === 'perda' ? -deltaQty : deltaQty,
       resultingAvailableQty: calc.availableQty,
-      actorUid: currentUser.uid,
-      actorName: currentUser.name,
+      actorUid: firebaseUser.id,
+      actorName: currentUser.name || 'Equipe Cozinha',
       reason,
       createdAt: now,
     };
 
+    const { error: prodErr } = await supabase.from('products').upsert([updatedProd]);
+    if (prodErr) {
+      return { ok: false, message: formatSupabaseActionError(prodErr, 'atualizar estoque do produto') };
+    }
+
+    const { error: logErr } = await supabase.from('stock_logs').upsert([newLog]);
+    if (logErr) {
+      return { ok: false, message: formatSupabaseActionError(logErr, 'registrar movimentação de estoque') };
+    }
+
     setProducts((prev) => prev.map((p) => (p.productId === productId ? updatedProd : p)));
     setStockLogs((prev) => [newLog, ...prev]);
 
-    try {
-      await supabase.from('products').upsert([updatedProd]);
-      await supabase.from('stock_logs').upsert([newLog]);
-    } catch (err) {
-      console.error('Supabase adjust stock error:', err);
-    }
-
-    return { ok: true, message: `Estoque de "${target.name}" ajustado com sucesso.` };
+    return { ok: true, message: `Estoque de "${target.name}" salvo no Supabase com sucesso.` };
   };
 
   const addLinkedStudent = async (studentData: {
@@ -1309,13 +1579,20 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     className: string;
     shift: ShiftType;
     allergies: string;
-  }): Promise<StudentRecordDoc> => {
+  }): Promise<{ ok: boolean; student?: StudentRecordDoc; message: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        message: 'Conecte sua conta (Supabase Auth) antes de cadastrar seu filho(a) no Supabase.',
+      };
+    }
+
     const studentId = `stu-${Date.now()}`;
     const now = new Date().toISOString();
     const newStudent: StudentRecordDoc = {
       studentId,
-      guardianUid: currentUser.uid,
-      guardianName: currentUser.name,
+      guardianUid: firebaseUser.id,
+      guardianName: currentUser.name || firebaseUser.email || 'Responsável',
       fullName: studentData.fullName,
       birthDate: studentData.birthDate,
       cpf: studentData.cpf,
@@ -1326,16 +1603,205 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       createdAt: now,
     };
 
-    setStudents((prev) => [newStudent, ...prev]);
-
-    try {
-      await supabase.from('students').upsert([newStudent]);
-    } catch (err) {
-      console.error('Supabase add student error:', err);
+    const { error } = await supabase.from('students').upsert([newStudent]);
+    if (error) {
+      return {
+        ok: false,
+        message: formatSupabaseActionError(error, 'cadastrar aluno'),
+      };
     }
 
-    return newStudent;
+    setStudents((prev) => [newStudent, ...prev]);
+    return {
+      ok: true,
+      student: newStudent,
+      message: `Filho(a) ${newStudent.fullName} salvo(a) no Supabase com sucesso!`,
+    };
   };
+
+  const recordDocumentAuditEvent = useCallback(
+    async (params: {
+      enrollmentId: string;
+      storagePath: string;
+      action: DocumentAuditAction;
+      status: 'success' | 'failed' | 'denied';
+      mimeType?: string;
+      sizeBytes?: number;
+      sha256?: string;
+      details?: string;
+    }) => {
+      const now = new Date().toISOString();
+      const logEntry: DocumentAuditLogDoc = {
+        id: `doclog-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        enrollmentId: params.enrollmentId,
+        bucket: ENROLLMENT_DOCS_BUCKET,
+        storagePath: params.storagePath,
+        action: params.action,
+        status: params.status,
+        actorUid: firebaseUser?.id || 'anonymous',
+        actorRole: activeRole,
+        mimeType: params.mimeType,
+        sizeBytes: params.sizeBytes,
+        sha256: params.sha256,
+        details: params.details?.slice(0, 400),
+        createdAt: now,
+      };
+      setDocumentAuditLogs((prev) => [logEntry, ...prev].slice(0, 120));
+      if (!firebaseUser) return;
+      try {
+        await supabase.from('document_audit_logs').insert([logEntry]);
+      } catch {
+        // Table may not exist yet if SQL migration hasn't been executed
+      }
+    },
+    [firebaseUser, activeRole]
+  );
+
+  const validateAndUploadSingleDocument = useCallback(
+    async (params: {
+      file: File;
+      docType: string;
+      enrollmentId: string;
+      ownerUid: string;
+    }): Promise<
+      | { ok: true; item: UploadedDocumentItem; storageKey: string }
+      | { ok: false; error: string }
+    > => {
+      const clientCheck = await validateEnrollmentFileInBrowser(params.file);
+      if (!clientCheck.ok || !clientCheck.extension || !clientCheck.normalizedMime) {
+        return {
+          ok: false,
+          error: clientCheck.error || `Arquivo inválido para "${params.docType}".`,
+        };
+      }
+
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      if (!accessToken) {
+        return {
+          ok: false,
+          error: 'Sua sessão expirou. Entre novamente na sua conta para enviar documentos.',
+        };
+      }
+
+      // Server-side validation (MIME, extension, size <= 5 MB, magic bytes, SHA-256, authenticated JWT)
+      let serverSha256 = clientCheck.sha256;
+      let serverMime = clientCheck.normalizedMime;
+      let serverExtension = clientCheck.extension;
+      let sanitizedDisplayName = clientCheck.sanitizedDisplayName || params.file.name;
+
+      try {
+        const valRes = await fetch('/api/enrollments/validate-document', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': params.file.type || clientCheck.normalizedMime,
+            'X-File-Name': encodeURIComponent(params.file.name),
+            'X-File-Mime': params.file.type || clientCheck.normalizedMime,
+            'X-Enrollment-Id': params.enrollmentId,
+          },
+          body: params.file,
+        });
+        const valData = await valRes.json().catch(() => ({}));
+        if (!valRes.ok || !valData.ok) {
+          return {
+            ok: false,
+            error:
+              valData.error ||
+              `Validação no servidor recusou o arquivo "${sanitizedDisplayName}".`,
+          };
+        }
+        serverSha256 = valData.sha256 || serverSha256;
+        serverMime = valData.mimeType || serverMime;
+        serverExtension = valData.extension || serverExtension;
+        sanitizedDisplayName = valData.sanitizedDisplayName || sanitizedDisplayName;
+      } catch {
+        return {
+          ok: false,
+          error:
+            'Falha de comunicação ao validar o documento no servidor. Nenhum arquivo foi confirmado.',
+        };
+      }
+
+      const docId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now().toString(16).padStart(8, '0')}-0000-4000-8000-${Math.random()
+              .toString(16)
+              .slice(2, 14)
+              .padEnd(12, '0')}`;
+
+      const storageKey = buildPiiFreeEnrollmentStoragePath({
+        ownerUid: params.ownerUid,
+        enrollmentId: params.enrollmentId,
+        extension: serverExtension,
+        docUuid: docId,
+      });
+
+      const { data: upData, error: upErr } = await supabase.storage
+        .from(ENROLLMENT_DOCS_BUCKET)
+        .upload(storageKey, params.file, {
+          contentType: serverMime,
+          cacheControl: '300',
+          upsert: false,
+        });
+
+      if (upErr || !upData?.path) {
+        const errMsg = upErr?.message || 'Erro desconhecido no envio para o Storage.';
+        return {
+          ok: false,
+          error: `Não foi possível enviar "${params.docType}" para o Supabase Storage (${errMsg}).`,
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const item: UploadedDocumentItem = {
+        docId,
+        docType: params.docType,
+        fileName: sanitizedDisplayName,
+        fileSizeKb: Math.max(1, Math.round(params.file.size / 1024)),
+        sizeBytes: params.file.size,
+        mimeType: serverMime,
+        bucket: ENROLLMENT_DOCS_BUCKET,
+        storagePath: upData.path,
+        sha256: serverSha256,
+        uploadedAt: nowIso,
+        verified: true,
+      };
+
+      return { ok: true, item, storageKey: upData.path };
+    },
+    []
+  );
+
+  const rollbackOrphanedStorageFiles = useCallback(
+    async (enrollmentId: string, storageKeys: string[], reason: string) => {
+      if (storageKeys.length === 0) return;
+      try {
+        await supabase.storage.from(ENROLLMENT_DOCS_BUCKET).remove(storageKeys);
+        for (const key of storageKeys) {
+          await recordDocumentAuditEvent({
+            enrollmentId,
+            storagePath: key,
+            action: 'orphan_cleanup',
+            status: 'success',
+            details: reason,
+          });
+        }
+      } catch (err: any) {
+        for (const key of storageKeys) {
+          await recordDocumentAuditEvent({
+            enrollmentId,
+            storagePath: key,
+            action: 'orphan_cleanup',
+            status: 'failed',
+            details: `${reason} — erro ao remover órfão: ${err?.message || 'falha'}`,
+          });
+        }
+      }
+    },
+    [recordDocumentAuditEvent]
+  );
 
   const submitEnrollmentRequest = async (payload: {
     guardianName: string;
@@ -1350,41 +1816,112 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     emergencyContact: string;
     lgpdConsent: boolean;
     files: Array<{ docType: string; file?: File; fileName: string; fileSizeKb: number }>;
+    contractVersion?: string;
+    contractHash?: string;
+    contractStatus?: 'pendente_leitura' | 'formalizado_eletronicamente' | 'aguardando_assinatura_presencial';
+    guardianDetails?: string;
+    contractChoices?: string;
+    imageAuthorization?: 'pendente' | 'autorizado' | 'nao_autorizado';
+    evidenceSummary?: string;
   }): Promise<{ ok: boolean; enrollment?: EnrollmentRequestDoc; error?: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        error:
+          'Entre com sua conta autenticada (E-mail/Senha ou Google) antes de formalizar a matrícula para salvar documentos com segurança no Supabase.',
+      };
+    }
+
+    if (activeRole === 'cozinheira') {
+      return {
+        ok: false,
+        error: 'O perfil da cozinha não está autorizado a enviar documentos de matrícula.',
+      };
+    }
+
     const grade = grades.find((g) => g.gradeId === payload.gradeId);
     if (!grade) {
       return { ok: false, error: 'Selecione uma série/turma válida.' };
     }
 
-    const enrollmentId = `enr-${Date.now()}`;
+    if (!payload.files || payload.files.length === 0 || payload.files.some((f) => !(f.file instanceof File))) {
+      return {
+        ok: false,
+        error:
+          'Todos os documentos obrigatórios devem ser anexados com arquivos reais (PDF, PNG, JPG ou WEBP) antes de concluir a matrícula.',
+      };
+    }
+
+    const enrollmentId = `enr-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
     const randSuffix = String(Math.floor(1000 + Math.random() * 9000));
     const protocol = generateEnrollmentProtocol(2027, randSuffix);
     const now = new Date().toISOString();
 
-    const documentsSummary: UploadedDocumentItem[] = payload.files.map((f) => ({
-      docType: f.docType,
-      fileName: f.fileName,
-      fileSizeKb: f.fileSizeKb,
-      storagePath: `enrollments/${protocol}/${f.fileName}`,
-      uploadedAt: now,
-      verified: true,
-    }));
+    const uploadedItems: UploadedDocumentItem[] = [];
+    const uploadedKeys: string[] = [];
+
+    for (const f of payload.files) {
+      if (!f.file) {
+        await rollbackOrphanedStorageFiles(
+          enrollmentId,
+          uploadedKeys,
+          'Rollback automático: documento obrigatório ausente no envio.'
+        );
+        return {
+          ok: false,
+          error: `O documento obrigatório "${f.docType}" não possui arquivo anexado. A matrícula NÃO foi concluída.`,
+        };
+      }
+
+      const uploadRes = await validateAndUploadSingleDocument({
+        file: f.file,
+        docType: f.docType,
+        enrollmentId,
+        ownerUid: firebaseUser.id,
+      });
+
+      if (!uploadRes.ok) {
+        await recordDocumentAuditEvent({
+          enrollmentId,
+          storagePath: `${firebaseUser.id}/${enrollmentId}/failed`,
+          action: 'upload_failed',
+          status: 'failed',
+          mimeType: f.file.type,
+          sizeBytes: f.file.size,
+          details: uploadRes.error,
+        });
+        await rollbackOrphanedStorageFiles(
+          enrollmentId,
+          uploadedKeys,
+          `Rollback automático após falha no envio de "${f.docType}".`
+        );
+        return {
+          ok: false,
+          error: `${uploadRes.error} Nenhum documento parcial foi mantido e a matrícula NÃO foi confirmada.`,
+        };
+      }
+
+      uploadedItems.push(uploadRes.item);
+      uploadedKeys.push(uploadRes.storageKey);
+    }
+
+    const documentsSummary = uploadedItems;
 
     const historySummary: EnrollmentHistoryEntry[] = [
       {
         timestamp: now,
         actorName: payload.guardianName,
-        actorRole: 'responsavel',
+        actorRole: activeRole,
         fromStatus: 'Nova',
         toStatus: 'Recebida',
-        note: 'Solicitação de matrícula enviada pelo portal Supabase.',
+        note: `Solicitação de matrícula, ${documentsSummary.length} documentos no Storage privado e contrato 2027 registrados.`,
       },
     ];
 
     const newEnrollment: EnrollmentRequestDoc = {
       enrollmentId,
       protocol,
-      guardianUid: currentUser.uid,
+      guardianUid: firebaseUser.id,
       guardianName: payload.guardianName,
       guardianCpf: payload.guardianCpf,
       guardianEmail: payload.guardianEmail,
@@ -1399,6 +1936,13 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       emergencyContact: payload.emergencyContact,
       lgpdConsent: payload.lgpdConsent,
       documentsSummary: JSON.stringify(documentsSummary),
+      contractVersion: payload.contractVersion,
+      contractHash: payload.contractHash,
+      contractStatus: payload.contractStatus,
+      guardianDetails: payload.guardianDetails,
+      contractChoices: payload.contractChoices,
+      imageAuthorization: payload.imageAuthorization,
+      evidenceSummary: payload.evidenceSummary,
       status: 'Recebida',
       correctionNote: '',
       internalNotes: 'Aguardando conferência da secretaria.',
@@ -1407,13 +1951,46 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updatedAt: now,
     };
 
-    setEnrollments((prev) => [newEnrollment, ...prev]);
-
-    try {
-      await supabase.from('enrollments').upsert([newEnrollment]);
-    } catch (err) {
-      console.error('Supabase submit enrollment error:', err);
+    const { error } = await supabase.from('enrollments').upsert([newEnrollment]);
+    if (error) {
+      await rollbackOrphanedStorageFiles(
+        enrollmentId,
+        uploadedKeys,
+        `Rollback automático após falha ao gravar matrícula ${protocol} no banco.`
+      );
+      return {
+        ok: false,
+        error: `${formatSupabaseActionError(error, 'enviar solicitação de matrícula')} Os arquivos enviados foram removidos automaticamente para evitar órfãos e a matrícula NÃO foi concluída.`,
+      };
     }
+
+    for (const docItem of documentsSummary) {
+      await recordDocumentAuditEvent({
+        enrollmentId,
+        storagePath: docItem.storagePath,
+        action: 'upload',
+        status: 'success',
+        mimeType: docItem.mimeType,
+        sizeBytes: docItem.sizeBytes,
+        sha256: docItem.sha256,
+        details: `Upload concluído (${docItem.docType}).`,
+      });
+    }
+
+    const enrNotif: UserNotificationDoc = {
+      notificationId: `notif-enr-${Date.now()}`,
+      targetUid: firebaseUser.id,
+      title: `Matrícula ${protocol} recebida pela Secretaria`,
+      message: `A solicitação de matrícula de ${payload.studentName} (${grade.name}) foi registrada com ${documentsSummary.length} documento(s) seguro(s).`,
+      category: 'matricula',
+      channelStatus: 'Supabase Realtime',
+      read: false,
+      createdAt: now,
+    };
+    await supabase.from('notifications').upsert([enrNotif]);
+
+    setEnrollments((prev) => [newEnrollment, ...prev]);
+    setNotifications((prev) => [enrNotif, ...prev]);
 
     return { ok: true, enrollment: newEnrollment };
   };
@@ -1421,47 +1998,416 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const resubmitEnrollmentCorrection = async (
     enrollmentId: string,
     updatedNotes: string,
-    additionalDocName?: string
+    additionalFile?: File,
+    additionalDocType?: string
   ): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        message: 'Entre na sua conta antes de reenviar correções de matrícula ao Supabase.',
+      };
+    }
+
     const target = enrollments.find((e) => e.enrollmentId === enrollmentId);
     if (!target) {
       return { ok: false, message: 'Matrícula não encontrada.' };
+    }
+
+    const perm = canActorAccessDocument({
+      actorUid: firebaseUser.id,
+      actorRole: activeRole,
+      enrollmentGuardianUid: target.guardianUid,
+      action: 'upload',
+      enrollmentStatus: target.status,
+    });
+    if (!perm.allowed) {
+      await recordDocumentAuditEvent({
+        enrollmentId,
+        storagePath: `${firebaseUser.id}/${enrollmentId}/denied`,
+        action: 'access_denied',
+        status: 'denied',
+        details: perm.reason,
+      });
+      return { ok: false, message: perm.reason || 'Acesso negado.' };
+    }
+
+    const existingDocs: UploadedDocumentItem[] = JSON.parse(target.documentsSummary || '[]');
+    let nextDocs = [...existingDocs];
+    let uploadedKeyForRollback: string | null = null;
+    let uploadedDocItem: UploadedDocumentItem | null = null;
+
+    if (additionalFile) {
+      const uploadRes = await validateAndUploadSingleDocument({
+        file: additionalFile,
+        docType: additionalDocType || 'Documento Complementar (Correção)',
+        enrollmentId,
+        ownerUid: firebaseUser.id,
+      });
+      if (!uploadRes.ok) {
+        await recordDocumentAuditEvent({
+          enrollmentId,
+          storagePath: `${firebaseUser.id}/${enrollmentId}/correction-failed`,
+          action: 'upload_failed',
+          status: 'failed',
+          mimeType: additionalFile.type,
+          sizeBytes: additionalFile.size,
+          details: uploadRes.error,
+        });
+        return { ok: false, message: uploadRes.error };
+      }
+      uploadedKeyForRollback = uploadRes.storageKey;
+      uploadedDocItem = uploadRes.item;
+      nextDocs = [...existingDocs, uploadRes.item];
+    } else if (!updatedNotes.trim()) {
+      return {
+        ok: false,
+        message: 'Informe uma justificativa ou anexe o documento solicitado para reenviar.',
+      };
     }
 
     const now = new Date().toISOString();
     const history: EnrollmentHistoryEntry[] = JSON.parse(target.historySummary || '[]');
     history.push({
       timestamp: now,
-      actorName: currentUser.name,
-      actorRole: 'responsavel',
+      actorName: currentUser.name || firebaseUser.email || 'Responsável',
+      actorRole: activeRole,
       fromStatus: target.status,
       toStatus: 'Em análise',
-      note: additionalDocName
-        ? `Correção enviada com documento adicional: ${additionalDocName}.`
+      note: uploadedDocItem
+        ? `Correção enviada com novo arquivo armazenado no Storage (${uploadedDocItem.fileName}).`
         : `Correção enviada: ${updatedNotes}`,
     });
+
+    const updatedMedicalNotes = updatedNotes.trim()
+      ? `${target.medicalNotes ? `${target.medicalNotes} | ` : ''}Correção: ${updatedNotes.trim()}`
+      : target.medicalNotes;
+
+    const { error } = await supabase
+      .from('enrollments')
+      .update({
+        status: 'Em análise',
+        correctionNote: '',
+        medicalNotes: updatedMedicalNotes,
+        documentsSummary: JSON.stringify(nextDocs),
+        historySummary: JSON.stringify(history),
+        updatedAt: now,
+      })
+      .eq('enrollmentId', enrollmentId);
+
+    if (error) {
+      if (uploadedKeyForRollback) {
+        await rollbackOrphanedStorageFiles(
+          enrollmentId,
+          [uploadedKeyForRollback],
+          'Rollback automático após falha ao salvar correção da matrícula no banco.'
+        );
+      }
+      return {
+        ok: false,
+        message: formatSupabaseActionError(error, 'reenviar correção de matrícula'),
+      };
+    }
+
+    if (uploadedDocItem) {
+      await recordDocumentAuditEvent({
+        enrollmentId,
+        storagePath: uploadedDocItem.storagePath,
+        action: 'upload',
+        status: 'success',
+        mimeType: uploadedDocItem.mimeType,
+        sizeBytes: uploadedDocItem.sizeBytes,
+        sha256: uploadedDocItem.sha256,
+        details: 'Documento complementar de correção enviado ao Storage privado.',
+      });
+    }
 
     const updated: EnrollmentRequestDoc = {
       ...target,
       status: 'Em análise',
       correctionNote: '',
-      medicalNotes: updatedNotes ? `${target.medicalNotes} | Correção: ${updatedNotes}` : target.medicalNotes,
+      medicalNotes: updatedMedicalNotes,
+      documentsSummary: JSON.stringify(nextDocs),
       historySummary: JSON.stringify(history),
       updatedAt: now,
     };
 
     setEnrollments((prev) => prev.map((e) => (e.enrollmentId === enrollmentId ? updated : e)));
 
-    try {
-      await supabase
-        .from('enrollments')
-        .update({ status: 'Em análise', correctionNote: '', medicalNotes: updated.medicalNotes, historySummary: updated.historySummary, updatedAt: now })
-        .eq('enrollmentId', enrollmentId);
-    } catch (err) {
-      console.error('Supabase resubmit error:', err);
+    return {
+      ok: true,
+      message: uploadedDocItem
+        ? 'Documento validado, salvo no Storage privado e correção enviada para a direção!'
+        : 'Correção salva no Supabase e enviada para a secretaria!',
+    };
+  };
+
+  const getEnrollmentDocumentSignedUrl = async (params: {
+    enrollmentId: string;
+    storagePath: string;
+    action: 'view' | 'download';
+    displayFileName?: string;
+  }): Promise<{ ok: boolean; signedUrl?: string; expiresInSeconds?: number; error?: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        error: 'Faça login na sua conta para gerar link assinado de acesso ao documento.',
+      };
     }
 
-    return { ok: true, message: 'Correção enviada com sucesso para a secretaria!' };
+    const target = enrollments.find((e) => e.enrollmentId === params.enrollmentId);
+    if (!target) {
+      return { ok: false, error: 'Matrícula não encontrada.' };
+    }
+
+    const perm = canActorAccessDocument({
+      actorUid: firebaseUser.id,
+      actorRole: activeRole,
+      enrollmentGuardianUid: target.guardianUid,
+      action: params.action,
+      enrollmentStatus: target.status,
+    });
+    if (!perm.allowed) {
+      await recordDocumentAuditEvent({
+        enrollmentId: params.enrollmentId,
+        storagePath: params.storagePath,
+        action: 'access_denied',
+        status: 'denied',
+        details: perm.reason,
+      });
+      return { ok: false, error: perm.reason };
+    }
+
+    const normalizedPath = normalizeEnrollmentStoragePath(params.storagePath);
+    if (isLegacySimulatedStoragePath(normalizedPath)) {
+      return {
+        ok: false,
+        error:
+          'Este registro antigo possui apenas metadados sem binário armazenado no bucket privado enrollment-docs.',
+      };
+    }
+
+    const { data, error } = await supabase.storage
+      .from(ENROLLMENT_DOCS_BUCKET)
+      .createSignedUrl(
+        normalizedPath,
+        ENROLLMENT_SIGNED_URL_TTL_SECONDS,
+        params.action === 'download' && params.displayFileName
+          ? { download: params.displayFileName }
+          : undefined
+      );
+
+    if (error || !data?.signedUrl) {
+      await recordDocumentAuditEvent({
+        enrollmentId: params.enrollmentId,
+        storagePath: normalizedPath,
+        action: 'access_denied',
+        status: 'denied',
+        details: error?.message || 'Falha ao gerar URL assinada no Supabase Storage.',
+      });
+      return {
+        ok: false,
+        error: `Acesso bloqueado ou objeto não encontrado no Storage (${error?.message || 'RLS'}).`,
+      };
+    }
+
+    await recordDocumentAuditEvent({
+      enrollmentId: params.enrollmentId,
+      storagePath: normalizedPath,
+      action: params.action === 'download' ? 'download_signed_url' : 'view_signed_url',
+      status: 'success',
+      details: `Link assinado gerado com validade de ${ENROLLMENT_SIGNED_URL_TTL_SECONDS}s.`,
+    });
+
+    return {
+      ok: true,
+      signedUrl: data.signedUrl,
+      expiresInSeconds: ENROLLMENT_SIGNED_URL_TTL_SECONDS,
+    };
+  };
+
+  const deleteEnrollmentDocument = async (params: {
+    enrollmentId: string;
+    storagePath: string;
+  }): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser) {
+      return { ok: false, message: 'Autenticação obrigatória para excluir documentos.' };
+    }
+
+    const target = enrollments.find((e) => e.enrollmentId === params.enrollmentId);
+    if (!target) {
+      return { ok: false, message: 'Matrícula não encontrada.' };
+    }
+
+    const perm = canActorAccessDocument({
+      actorUid: firebaseUser.id,
+      actorRole: activeRole,
+      enrollmentGuardianUid: target.guardianUid,
+      action: 'delete',
+      enrollmentStatus: target.status,
+    });
+    if (!perm.allowed) {
+      await recordDocumentAuditEvent({
+        enrollmentId: params.enrollmentId,
+        storagePath: params.storagePath,
+        action: 'access_denied',
+        status: 'denied',
+        details: perm.reason,
+      });
+      return { ok: false, message: perm.reason || 'Exclusão não autorizada.' };
+    }
+
+    const normalizedPath = normalizeEnrollmentStoragePath(params.storagePath);
+    if (!isLegacySimulatedStoragePath(normalizedPath)) {
+      const { error: rmErr } = await supabase.storage
+        .from(ENROLLMENT_DOCS_BUCKET)
+        .remove([normalizedPath]);
+      if (rmErr) {
+        await recordDocumentAuditEvent({
+          enrollmentId: params.enrollmentId,
+          storagePath: normalizedPath,
+          action: 'access_denied',
+          status: 'denied',
+          details: `Storage recusou exclusão: ${rmErr.message}`,
+        });
+        return {
+          ok: false,
+          message: `Não foi possível excluir o arquivo no Storage: ${rmErr.message}`,
+        };
+      }
+    }
+
+    const existingDocs: UploadedDocumentItem[] = JSON.parse(target.documentsSummary || '[]');
+    const removedDoc = existingDocs.find(
+      (d) => normalizeEnrollmentStoragePath(d.storagePath) === normalizedPath
+    );
+    const nextDocs = existingDocs.filter(
+      (d) => normalizeEnrollmentStoragePath(d.storagePath) !== normalizedPath
+    );
+
+    const now = new Date().toISOString();
+    const history: EnrollmentHistoryEntry[] = JSON.parse(target.historySummary || '[]');
+    history.push({
+      timestamp: now,
+      actorName: currentUser.name || firebaseUser.email || 'Usuário',
+      actorRole: activeRole,
+      fromStatus: target.status,
+      toStatus: target.status,
+      note: `Documento "${removedDoc?.fileName || normalizedPath}" excluído com auditoria.`,
+    });
+
+    const { error: dbErr } = await supabase
+      .from('enrollments')
+      .update({
+        documentsSummary: JSON.stringify(nextDocs),
+        historySummary: JSON.stringify(history),
+        updatedAt: now,
+      })
+      .eq('enrollmentId', params.enrollmentId);
+
+    if (dbErr) {
+      return { ok: false, message: formatSupabaseActionError(dbErr, 'atualizar metadados após exclusão') };
+    }
+
+    await recordDocumentAuditEvent({
+      enrollmentId: params.enrollmentId,
+      storagePath: normalizedPath,
+      action: 'delete',
+      status: 'success',
+      mimeType: removedDoc?.mimeType,
+      sizeBytes: removedDoc?.sizeBytes,
+      sha256: removedDoc?.sha256,
+      details: `Documento removido (${removedDoc?.docType || 'anexo'}).`,
+    });
+
+    setEnrollments((prev) =>
+      prev.map((e) =>
+        e.enrollmentId === params.enrollmentId
+          ? {
+              ...e,
+              documentsSummary: JSON.stringify(nextDocs),
+              historySummary: JSON.stringify(history),
+              updatedAt: now,
+            }
+          : e
+      )
+    );
+
+    return { ok: true, message: 'Documento excluído do Storage e dos metadados com registro de auditoria.' };
+  };
+
+  const cleanupOrphanedEnrollmentFiles = async (
+    enrollmentId: string
+  ): Promise<{ ok: boolean; removedCount: number; message: string }> => {
+    if (!firebaseUser) {
+      return { ok: false, removedCount: 0, message: 'Autenticação obrigatória.' };
+    }
+    const target = enrollments.find((e) => e.enrollmentId === enrollmentId);
+    if (!target) {
+      return { ok: false, removedCount: 0, message: 'Matrícula não encontrada.' };
+    }
+    const perm = canActorAccessDocument({
+      actorUid: firebaseUser.id,
+      actorRole: activeRole,
+      enrollmentGuardianUid: target.guardianUid,
+      action: 'delete',
+      enrollmentStatus: target.status,
+    });
+    if (!perm.allowed) {
+      return { ok: false, removedCount: 0, message: perm.reason || 'Acesso negado.' };
+    }
+
+    const prefix = `${target.guardianUid}/${enrollmentId}`;
+    const { data: listed, error: listErr } = await supabase.storage
+      .from(ENROLLMENT_DOCS_BUCKET)
+      .list(prefix, { limit: 100 });
+
+    if (listErr) {
+      return {
+        ok: false,
+        removedCount: 0,
+        message: `Não foi possível listar arquivos desta matrícula (${listErr.message}).`,
+      };
+    }
+
+    const docs: UploadedDocumentItem[] = JSON.parse(target.documentsSummary || '[]');
+    const referencedPaths = new Set(docs.map((d) => normalizeEnrollmentStoragePath(d.storagePath)));
+    const orphanPaths = (listed || [])
+      .filter((obj) => obj.name && !obj.name.startsWith('.'))
+      .map((obj) => `${prefix}/${obj.name}`)
+      .filter((fullPath) => !referencedPaths.has(fullPath));
+
+    if (orphanPaths.length === 0) {
+      return {
+        ok: true,
+        removedCount: 0,
+        message: 'Nenhum arquivo órfão encontrado no Storage para esta matrícula.',
+      };
+    }
+
+    const { error: rmErr } = await supabase.storage.from(ENROLLMENT_DOCS_BUCKET).remove(orphanPaths);
+    if (rmErr) {
+      return {
+        ok: false,
+        removedCount: 0,
+        message: `Falha ao remover arquivos órfãos: ${rmErr.message}`,
+      };
+    }
+
+    for (const p of orphanPaths) {
+      await recordDocumentAuditEvent({
+        enrollmentId,
+        storagePath: p,
+        action: 'orphan_cleanup',
+        status: 'success',
+        details: 'Limpeza de arquivo órfão sem vínculo nos metadados da matrícula.',
+      });
+    }
+
+    return {
+      ok: true,
+      removedCount: orphanPaths.length,
+      message: `${orphanPaths.length} arquivo(s) órfão(s) removido(s) com registro de auditoria.`,
+    };
   };
 
   const updateEnrollmentStatusBySecretaria = async (params: {
@@ -1470,12 +2416,22 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     correctionNote: string;
     internalNotes: string;
   }): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        message: 'Conecte sua conta (Supabase Auth) (perfil Direção/Secretaria) para salvar pareceres no Supabase.',
+      };
+    }
+
     const target = enrollments.find((e) => e.enrollmentId === params.enrollmentId);
     if (!target) {
       return { ok: false, message: 'Solicitação de matrícula não encontrada.' };
     }
 
+    const now = new Date().toISOString();
     const currentGrade = grades.find((g) => g.gradeId === target.gradeId);
+    let nextUpdatedGrade: GradeConfigDoc | null = null;
+
     if (currentGrade) {
       const transition = calculateGradeVacancyTransition(
         currentGrade.occupiedVacancies,
@@ -1488,24 +2444,69 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       if (transition.nextOccupied !== currentGrade.occupiedVacancies) {
-        const updatedGrade = { ...currentGrade, occupiedVacancies: transition.nextOccupied, updatedAt: new Date().toISOString() };
-        setGrades((prev) => prev.map((g) => (g.gradeId === currentGrade.gradeId ? updatedGrade : g)));
-        try {
-          await supabase.from('grades').upsert([updatedGrade]);
-        } catch {}
+        nextUpdatedGrade = {
+          ...currentGrade,
+          occupiedVacancies: transition.nextOccupied,
+          updatedAt: now,
+        };
       }
     }
 
-    const now = new Date().toISOString();
     const history: EnrollmentHistoryEntry[] = JSON.parse(target.historySummary || '[]');
     history.push({
       timestamp: now,
-      actorName: currentUser.name,
+      actorName: currentUser.name || 'Direção Escolar',
       actorRole: currentUser.role,
       fromStatus: target.status,
       toStatus: params.nextStatus,
       note: params.nextStatus === 'Correção necessária' ? params.correctionNote : params.internalNotes,
     });
+
+    const { error } = await supabase
+      .from('enrollments')
+      .update({
+        status: params.nextStatus,
+        correctionNote: params.correctionNote,
+        internalNotes: params.internalNotes,
+        historySummary: JSON.stringify(history),
+        updatedAt: now,
+      })
+      .eq('enrollmentId', params.enrollmentId);
+
+    if (error) {
+      return {
+        ok: false,
+        message: formatSupabaseActionError(error, 'atualizar situação da matrícula'),
+      };
+    }
+
+    if (nextUpdatedGrade) {
+      const { error: gradeErr } = await supabase.from('grades').upsert([nextUpdatedGrade]);
+      if (gradeErr) {
+        console.error('Supabase grade vacancy sync error:', gradeErr.message);
+      } else {
+        setGrades((prev) =>
+          prev.map((g) => (g.gradeId === nextUpdatedGrade!.gradeId ? nextUpdatedGrade! : g))
+        );
+      }
+    }
+
+    if (target.guardianUid) {
+      const decisionNotif: UserNotificationDoc = {
+        notificationId: `notif-sec-${Date.now()}`,
+        targetUid: target.guardianUid,
+        title: `Matrícula ${target.protocol}: ${params.nextStatus}`,
+        message:
+          params.nextStatus === 'Correção necessária'
+            ? `A direção solicitou ajuste para ${target.studentName}: ${params.correctionNote}`
+            : `Situação da matrícula de ${target.studentName} atualizada para ${params.nextStatus}.`,
+        category: 'matricula',
+        channelStatus: 'Supabase Realtime',
+        read: false,
+        createdAt: now,
+      };
+      await supabase.from('notifications').upsert([decisionNotif]);
+    }
 
     const updated: EnrollmentRequestDoc = {
       ...target,
@@ -1518,41 +2519,35 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     setEnrollments((prev) => prev.map((e) => (e.enrollmentId === params.enrollmentId ? updated : e)));
 
-    try {
-      await supabase
-        .from('enrollments')
-        .update({
-          status: params.nextStatus,
-          correctionNote: params.correctionNote,
-          internalNotes: params.internalNotes,
-          historySummary: updated.historySummary,
-          updatedAt: now,
-        })
-        .eq('enrollmentId', params.enrollmentId);
-    } catch (err) {
-      console.error('Supabase update enrollment status error:', err);
-    }
-
-    return { ok: true, message: `Matrícula ${target.protocol} atualizada para: ${params.nextStatus}.` };
+    return { ok: true, message: `Matrícula ${target.protocol} salva no Supabase como: ${params.nextStatus}.` };
   };
 
   const updateGradeConfig = async (
     gradeId: string,
     updates: Partial<Pick<GradeConfigDoc, 'totalVacancies' | 'enrollmentPeriodOpen' | 'name' | 'shift'>>
-  ) => {
-    const now = new Date().toISOString();
-    setGrades((prev) =>
-      prev.map((g) => (g.gradeId === gradeId ? { ...g, ...updates, updatedAt: now } : g))
-    );
-    const target = grades.find((g) => g.gradeId === gradeId);
-    if (target) {
-      const updated = { ...target, ...updates, updatedAt: now };
-      try {
-        await supabase.from('grades').upsert([updated]);
-      } catch (err) {
-        console.error('Supabase update grade error:', err);
-      }
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        message: 'Conecte sua conta (Supabase Auth) (perfil Direção/Secretaria) para alterar vagas no Supabase.',
+      };
     }
+
+    const target = grades.find((g) => g.gradeId === gradeId);
+    if (!target) {
+      return { ok: false, message: 'Turma não localizada.' };
+    }
+
+    const now = new Date().toISOString();
+    const updated = { ...target, ...updates, updatedAt: now };
+
+    const { error } = await supabase.from('grades').upsert([updated]);
+    if (error) {
+      return { ok: false, message: formatSupabaseActionError(error, 'atualizar turma/vagas') };
+    }
+
+    setGrades((prev) => prev.map((g) => (g.gradeId === gradeId ? updated : g)));
+    return { ok: true, message: `Turma "${updated.name}" atualizada no Supabase.` };
   };
 
   const createNewGradeConfig = async (data: {
@@ -1560,7 +2555,14 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     segment: string;
     shift: ShiftType;
     totalVacancies: number;
-  }) => {
+  }): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        message: 'Conecte sua conta (Supabase Auth) (perfil Direção/Secretaria) para criar turmas no Supabase.',
+      };
+    }
+
     const gradeId = `grade-${Date.now()}`;
     const now = new Date().toISOString();
     const newGrade: GradeConfigDoc = {
@@ -1574,36 +2576,85 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updatedAt: now,
     };
 
+    const { error } = await supabase.from('grades').upsert([newGrade]);
+    if (error) {
+      return { ok: false, message: formatSupabaseActionError(error, 'criar nova turma') };
+    }
+
     setGrades((prev) => [...prev, newGrade]);
-    try {
-      await supabase.from('grades').upsert([newGrade]);
-    } catch (err) {
-      console.error('Supabase create grade error:', err);
-    }
+    return { ok: true, message: `Turma "${newGrade.name}" salva no Supabase com sucesso!` };
   };
 
-  const updateUserRoleByAdmin = async (uid: string, newRole: UserRole) => {
+  const updateUserRoleByAdmin = async (
+    uid: string,
+    newRole: UserRole
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        message: 'Conecte sua conta (Supabase Auth) (perfil Direção) para alterar permissões no Supabase.',
+      };
+    }
+
+    const now = new Date().toISOString();
+    const { error } = await supabase
+      .from('users')
+      .update({ role: newRole, updatedAt: now })
+      .eq('uid', uid);
+
+    if (error) {
+      return { ok: false, message: formatSupabaseActionError(error, 'alterar perfil do usuário') };
+    }
+
     setUsersList((prev) =>
-      prev.map((u) => (u.uid === uid ? { ...u, role: newRole, updatedAt: new Date().toISOString() } : u))
+      prev.map((u) => (u.uid === uid ? { ...u, role: newRole, updatedAt: now } : u))
     );
-    try {
-      await supabase
-        .from('users')
-        .update({ role: newRole, updatedAt: new Date().toISOString() })
-        .eq('uid', uid);
-    } catch (err) {
-      console.error('Supabase update role error:', err);
+    return { ok: true, message: 'Perfil de acesso atualizado no Supabase!' };
+  };
+
+  const updateOperationalConfig = async (
+    updates: Partial<OperationalConfig>
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser) {
+      return {
+        ok: false,
+        message: 'Conecte sua conta (Supabase Auth) (perfil Direção/Secretaria) para salvar configurações no Supabase.',
+      };
     }
+
+    const next = { ...operationalConfig, ...updates };
+    const { error } = await supabase
+      .from('operational_config')
+      .upsert([{ id: 'default', ...next, updatedAt: new Date().toISOString() }]);
+
+    if (error) {
+      return { ok: false, message: formatSupabaseActionError(error, 'salvar configurações operacionais') };
+    }
+
+    setOperationalConfig(next);
+    return { ok: true, message: 'Configurações da escola salvas no Supabase com sucesso!' };
   };
 
-  const updateOperationalConfig = (updates: Partial<OperationalConfig>) => {
-    setOperationalConfig((prev) => ({ ...prev, ...updates }));
-  };
+  const markNotificationRead = async (
+    notificationId: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseUser) {
+      return { ok: false, message: 'Sessão não autenticada.' };
+    }
 
-  const markNotificationRead = async (notificationId: string) => {
+    const { error } = await supabase
+      .from('notifications')
+      .update({ read: true })
+      .eq('notificationId', notificationId);
+
+    if (error) {
+      return { ok: false, message: formatSupabaseActionError(error, 'marcar aviso como lido') };
+    }
+
     setNotifications((prev) =>
       prev.map((n) => (n.notificationId === notificationId ? { ...n, read: true } : n))
     );
+    return { ok: true, message: 'Aviso marcado como lido.' };
   };
 
   return (
@@ -1611,10 +2662,15 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       value={{
         firebaseUser,
         authReady,
+        syncingData,
+        refreshDataFromSupabase,
         currentUser,
         activeRole,
         setActiveRole,
         loginWithGoogle,
+        loginWithEmailPassword,
+        registerWithEmailPassword,
+        sendMagicLink,
         logoutUser,
         updateGuardianProfile,
         grades,
@@ -1624,6 +2680,7 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         orders,
         stockLogs,
         notifications,
+        documentAuditLogs,
         usersList,
         operationalConfig,
         backendStatus,
@@ -1642,16 +2699,18 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         addLinkedStudent,
         submitEnrollmentRequest,
         resubmitEnrollmentCorrection,
+        getEnrollmentDocumentSignedUrl,
+        deleteEnrollmentDocument,
+        cleanupOrphanedEnrollmentFiles,
         updateEnrollmentStatusBySecretaria,
         updateGradeConfig,
         createNewGradeConfig,
         updateUserRoleByAdmin,
         updateOperationalConfig,
         markNotificationRead,
-        directorPassword,
-        setDirectorPassword,
-        canteenPassword,
-        setCanteenPassword,
+        staffTokens,
+        setStaffPortalToken,
+        changeStaffPortalPassword,
       }}
     >
       {children}

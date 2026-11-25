@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ShoppingBag,
   Plus,
@@ -15,6 +15,7 @@ import {
   UserPlus,
   ArrowRight,
   Sparkles,
+  LogIn,
 } from 'lucide-react';
 import { useIestStore } from '../context/IestStoreContext';
 import {
@@ -25,6 +26,7 @@ import {
   getFriendlyPrepStatusLabel,
 } from '../utils/iestRules';
 import { CanteenOrderDoc, CanteenProductDoc } from '../types/iest';
+import { SupabaseAuthModal } from './SupabaseAuthModal';
 
 interface CanteenViewProps {
   onNavigate?: (
@@ -34,6 +36,9 @@ interface CanteenViewProps {
 
 export const CanteenView: React.FC<CanteenViewProps> = ({ onNavigate }) => {
   const {
+    firebaseUser,
+    syncingData,
+    refreshDataFromSupabase,
     products,
     students,
     grades,
@@ -47,10 +52,11 @@ export const CanteenView: React.FC<CanteenViewProps> = ({ onNavigate }) => {
     cancelOrExpireOrder,
     addLinkedStudent,
     operationalConfig,
-    backendStatus,
   } = useIestStore();
 
-  const [selectedDate, setSelectedDate] = useState<string>('2026-11-05');
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [selectedDate, setSelectedDate] = useState<string>(todayIso);
   const [selectedShift, setSelectedShift] = useState<'Todos' | ShiftType>('Todos');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
@@ -61,6 +67,13 @@ export const CanteenView: React.FC<CanteenViewProps> = ({ onNavigate }) => {
   const [selectedStudentId, setSelectedStudentId] = useState<string>(
     students[0]?.studentId || ''
   );
+
+  useEffect(() => {
+    if (students.length > 0 && !students.some((s) => s.studentId === selectedStudentId)) {
+      setSelectedStudentId(students[0].studentId);
+    }
+  }, [students, selectedStudentId]);
+
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('pix');
   const [orderNotes, setOrderNotes] = useState<string>('');
   const [processingOrder, setProcessingOrder] = useState<boolean>(false);
@@ -71,11 +84,13 @@ export const CanteenView: React.FC<CanteenViewProps> = ({ onNavigate }) => {
   // Quick Add Student Modal inside Checkout
   const [showAddStudent, setShowAddStudent] = useState<boolean>(false);
   const [newStudentName, setNewStudentName] = useState<string>('');
-  const [newStudentClass, setNewStudentClass] = useState<string>('4º Ano A — Fundamental I');
+  const [newStudentClass, setNewStudentClass] = useState<string>('');
   const [newStudentShift, setNewStudentShift] = useState<ShiftType>('Manhã');
   const [newStudentAllergies, setNewStudentAllergies] = useState<string>('');
 
-  const availableDates = Array.from(new Set(products.map((p) => p.productionDate))).sort();
+  const availableDates = Array.from(
+    new Set([todayIso, ...products.map((p) => p.productionDate)])
+  ).sort();
 
   const filteredProducts = products.filter((p) => {
     const matchDate = p.productionDate === selectedDate;
@@ -102,22 +117,27 @@ export const CanteenView: React.FC<CanteenViewProps> = ({ onNavigate }) => {
       setFeedback({ type: 'error', text: 'Informe o nome completo do aluno para vincular.' });
       return;
     }
-    const created = await addLinkedStudent({
+    const res = await addLinkedStudent({
       fullName: newStudentName,
-      birthDate: '2015-05-10',
+      birthDate: '',
       cpf: '',
-      gradeId: grades[0]?.gradeId || 'grade-ef1-1ano-manha',
+      gradeId: grades[0]?.gradeId || '',
       className: newStudentClass,
       shift: newStudentShift,
       allergies: newStudentAllergies,
     });
-    setSelectedStudentId(created.studentId);
+    if (!res.ok || !res.student) {
+      setFeedback({ type: 'error', text: res.message });
+      return;
+    }
+    setSelectedStudentId(res.student.studentId);
     setNewStudentName('');
+    setNewStudentClass('');
     setNewStudentAllergies('');
     setShowAddStudent(false);
     setFeedback({
       type: 'success',
-      text: `Aluno(a) ${created.fullName} cadastrado(a) e selecionado(a) para receber o lanche!`,
+      text: `Aluno(a) ${res.student.fullName} salvo(a) no Supabase e selecionado(a) para o lanche!`,
     });
   };
 
@@ -241,8 +261,17 @@ export const CanteenView: React.FC<CanteenViewProps> = ({ onNavigate }) => {
           </p>
         </div>
 
-        {/* Filter Controls */}
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-end gap-3">
+          <button
+            type="button"
+            onClick={() => refreshDataFromSupabase()}
+            disabled={syncingData}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-stone-100 text-stone-800 text-xs font-semibold rounded-xl hover:bg-stone-200 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncingData ? 'animate-spin' : ''}`} />
+            <span>Atualizar Cardápio</span>
+          </button>
+
           <div>
             <label
               htmlFor="canteen-date"
@@ -287,6 +316,25 @@ export const CanteenView: React.FC<CanteenViewProps> = ({ onNavigate }) => {
           </div>
         </div>
       </div>
+
+      {!firebaseUser && (
+        <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-amber-950">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <strong>Entre com sua conta para finalizar pedidos:</strong> O cardápio é público, mas para vincular seu filho(a) e salvar o pedido na cozinha pelo Supabase é necessário estar conectado (E-mail e Senha, Link de Acesso ou Google OAuth).
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAuthModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-900 text-white font-semibold rounded-xl hover:bg-amber-800 cursor-pointer shrink-0"
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            <span>Entrar na Conta</span>
+          </button>
+        </div>
+      )}
 
       {/* 3-Step Visual Guide */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -1038,6 +1086,12 @@ export const CanteenView: React.FC<CanteenViewProps> = ({ onNavigate }) => {
           )}
         </aside>
       </div>
+
+      <SupabaseAuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        subtitle="Acesse sua conta da família para vincular o aluno e enviar o pedido para a cozinha."
+      />
     </div>
   );
 };

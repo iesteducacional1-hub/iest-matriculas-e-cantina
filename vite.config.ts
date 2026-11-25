@@ -1,11 +1,19 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({mode}) => {
+  const env = loadEnv(mode, '.', '');
+  const fallbackSupabaseUrl = env.VITE_SUPABASE_URL || env.SUPABASE_URL || '';
+  const fallbackSupabaseAnonKey = env.VITE_SUPABASE_ANON_KEY || env.SUPABASE_ANON_KEY || '';
+
   return {
     plugins: [react(), tailwindcss()],
+    define: {
+      __FALLBACK_SUPABASE_URL__: JSON.stringify(fallbackSupabaseUrl),
+      __FALLBACK_SUPABASE_ANON_KEY__: JSON.stringify(fallbackSupabaseAnonKey),
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

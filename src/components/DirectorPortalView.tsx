@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ShieldCheck,
   ClipboardList,
@@ -17,16 +17,25 @@ import {
   Plus,
   Minus,
   AlertTriangle,
+  RefreshCw,
+  LogIn,
+  Eye,
+  Trash2,
+  Shield,
 } from 'lucide-react';
 import { useIestStore } from '../context/IestStoreContext';
 import {
   formatBRL,
   ShiftType,
+  UserRole,
   EnrollmentStatus,
   getFriendlyPaymentStatusLabel,
   getFriendlyPaymentMethodLabel,
 } from '../utils/iestRules';
+import { canActorAccessDocument } from '../utils/enrollmentStorage';
 import { UploadedDocumentItem, EnrollmentHistoryEntry } from '../types/iest';
+import { SupabaseAuthModal } from './SupabaseAuthModal';
+import { DocumentPreviewModal } from './DocumentPreviewModal';
 
 interface DirectorPortalViewProps {
   onLogout: () => void;
@@ -38,18 +47,37 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
   onSwitchToKitchen,
 }) => {
   const {
+    firebaseUser,
+    activeRole,
+    currentUser,
+    syncingData,
+    refreshDataFromSupabase,
     enrollments,
     grades,
     orders,
     usersList,
+    documentAuditLogs,
     operationalConfig,
+    getEnrollmentDocumentSignedUrl,
+    deleteEnrollmentDocument,
+    cleanupOrphanedEnrollmentFiles,
     updateEnrollmentStatusBySecretaria,
     updateGradeConfig,
     createNewGradeConfig,
+    updateUserRoleByAdmin,
     updateOperationalConfig,
-    directorPassword,
-    setDirectorPassword,
+    changeStaffPortalPassword,
   } = useIestStore();
+
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [previewDoc, setPreviewDoc] = useState<{
+    title: string;
+    fileName: string;
+    mimeType?: string;
+    signedUrl: string;
+    expiresInSeconds?: number;
+  } | null>(null);
+  const [docBusyKey, setDocBusyKey] = useState<string | null>(null);
 
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
@@ -69,15 +97,29 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
   );
   const [secNextStatus, setSecNextStatus] = useState<EnrollmentStatus>('Aprovada');
   const [secCorrectionNote, setSecCorrectionNote] = useState<string>('');
-  const [secInternalNote, setSecInternalNote] = useState<string>(
-    'Documentação conferida e validada pela direção / secretaria.'
-  );
+  const [secInternalNote, setSecInternalNote] = useState<string>('');
+
+  useEffect(() => {
+    if (enrollments.length > 0 && !enrollments.some((e) => e.enrollmentId === selectedEnrollmentId)) {
+      const first = enrollments[0];
+      setSelectedEnrollmentId(first.enrollmentId);
+      setSecNextStatus(first.status);
+      setSecCorrectionNote(first.correctionNote || '');
+      setSecInternalNote(first.internalNotes || '');
+    }
+  }, [enrollments, selectedEnrollmentId]);
 
   // ================= GRADES / VACANCIES CONFIG STATE =================
   const [newGradeName, setNewGradeName] = useState<string>('');
   const [newGradeSegment, setNewGradeSegment] = useState<string>('Fundamental I');
   const [newGradeShift, setNewGradeShift] = useState<ShiftType>('Manhã');
-  const [newGradeVacancies, setNewGradeVacancies] = useState<string>('25');
+  const [newGradeVacancies, setNewGradeVacancies] = useState<string>('');
+
+  // ================= OPERATIONAL CONFIG DRAFT STATE =================
+  const [cfgDraft, setCfgDraft] = useState(operationalConfig);
+  useEffect(() => {
+    setCfgDraft(operationalConfig);
+  }, [operationalConfig]);
 
   // ================= FINANCIAL REPORT FILTERS =================
   const [reportDateFilter, setReportDateFilter] = useState<string>('Todas');
@@ -193,17 +235,17 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
       });
       return;
     }
-    await createNewGradeConfig({
+    const res = await createNewGradeConfig({
       name: newGradeName,
       segment: newGradeSegment,
       shift: newGradeShift,
       totalVacancies: Number(newGradeVacancies),
     });
-    setNewGradeName('');
-    setFeedback({
-      type: 'success',
-      text: 'Nova turma cadastrada com sucesso!',
-    });
+    setFeedback({ type: res.ok ? 'success' : 'error', text: res.message });
+    if (res.ok) {
+      setNewGradeName('');
+      setNewGradeVacancies('');
+    }
   };
 
   const filteredReportOrders = orders.filter((o) => {
@@ -261,14 +303,10 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
     });
   };
 
-  const handleChangePassword = (e: React.FormEvent) => {
+  const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (currentPwdInput !== directorPassword) {
-      setFeedback({ type: 'error', text: 'Senha atual do diretor incorreta.' });
-      return;
-    }
-    if (newPwdInput.trim().length < 4) {
-      setFeedback({ type: 'error', text: 'A nova senha deve ter no mínimo 4 caracteres.' });
+    if (newPwdInput.trim().length < 6) {
+      setFeedback({ type: 'error', text: 'A nova senha deve ter no mínimo 6 caracteres.' });
       return;
     }
     if (newPwdInput !== confirmPwdInput) {
@@ -276,13 +314,21 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
       return;
     }
 
-    setDirectorPassword(newPwdInput.trim());
+    const res = await changeStaffPortalPassword(
+      'diretor',
+      currentPwdInput.trim(),
+      newPwdInput.trim()
+    );
+    if (!res.ok) {
+      setFeedback({ type: 'error', text: res.message });
+      return;
+    }
     setCurrentPwdInput('');
     setNewPwdInput('');
     setConfirmPwdInput('');
     setFeedback({
       type: 'success',
-      text: 'Senha da Direção alterada com sucesso!',
+      text: res.message,
     });
   };
 
@@ -317,7 +363,17 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 self-start md:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+          <button
+            type="button"
+            onClick={() => refreshDataFromSupabase()}
+            disabled={syncingData}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-stone-700 bg-stone-100 hover:bg-stone-200 rounded-lg transition-colors cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncingData ? 'animate-spin' : ''}`} />
+            <span>Atualizar do Supabase</span>
+          </button>
+
           {onSwitchToKitchen && (
             <button
               type="button"
@@ -339,6 +395,31 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
           </button>
         </div>
       </div>
+
+      {!firebaseUser ? (
+        <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-amber-950">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <strong>Autenticação Supabase necessária para ler e salvar dados:</strong> A senha do painel libera a interface administrativa, mas as políticas de segurança (RLS) do Supabase exigem login com uma conta autorizada da Direção/Secretaria (E-mail/Senha ou Google) para consultar alunos, visualizar documentos assinados e aprovar matrículas.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAuthModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-900 text-white font-semibold rounded-xl hover:bg-amber-800 cursor-pointer shrink-0"
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            <span>Conectar Conta Supabase</span>
+          </button>
+        </div>
+      ) : (
+        <div className="px-4 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong>Sessão Supabase ativa:</strong> {currentUser.email || firebaseUser.email} (Perfil no banco: <strong>{getRoleFriendlyLabel(currentUser.role)}</strong>)
+          </span>
+        </div>
+      )}
 
       {/* Executive Summary Cards (1-Click Navigation) */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -751,16 +832,46 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-stone-700">
                       <div>Versão do Contrato: <strong>{selectedEnrollment.contractVersion || '2027-v1'}</strong></div>
-                      <div>Hash SHA-256: <code className="font-mono text-[10px]">a4e8d93f102c4b8...</code></div>
-                      <div>Autorização de Imagem: <strong className="text-emerald-800">Autorizado</strong></div>
+                      <div>
+                        Hash SHA-256:{' '}
+                        <code className="font-mono text-[10px]">
+                          {(selectedEnrollment.contractHash || 'a4e8d93f102c4b8').slice(0, 18)}...
+                        </code>
+                      </div>
+                      <div>
+                        Autorização de Imagem:{' '}
+                        <strong className={selectedEnrollment.imageAuthorization === 'nao_autorizado' ? 'text-stone-700' : 'text-emerald-800'}>
+                          {selectedEnrollment.imageAuthorization === 'nao_autorizado'
+                            ? 'Não Autorizado'
+                            : selectedEnrollment.imageAuthorization === 'pendente'
+                              ? 'Pendente'
+                              : 'Autorizado'}
+                        </strong>
+                      </div>
                       <div>Data de Aceite: <strong>{new Date(selectedEnrollment.createdAt).toLocaleString('pt-BR')}</strong></div>
                     </div>
                   </div>
 
                   {/* Documents Summary */}
                   <div className="space-y-2">
-                    <div className="text-xs font-bold text-stone-800">
-                      Documentos Enviados pela Família
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-bold text-stone-800">
+                        Documentos Enviados pela Família (Bucket Privado)
+                      </div>
+                      {activeRole === 'direcao' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await cleanupOrphanedEnrollmentFiles(
+                              selectedEnrollment.enrollmentId
+                            );
+                            setFeedback({ type: res.ok ? 'success' : 'error', text: res.message });
+                          }}
+                          className="text-[11px] font-semibold text-stone-700 bg-stone-100 hover:bg-stone-200 px-2.5 py-1 rounded-lg cursor-pointer"
+                        >
+                          Verificar Arquivos Órfãos
+                        </button>
+                      )}
                     </div>
                     {(() => {
                       const docs: UploadedDocumentItem[] = JSON.parse(
@@ -772,25 +883,119 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
                         </div>
                       ) : (
                         <div className="space-y-2">
-                          {docs.map((d, idx) => (
-                            <div
-                              key={idx}
-                              className="p-3 bg-[#faf8f6] border border-stone-200 rounded-xl flex items-center justify-between text-xs"
-                            >
-                              <div className="flex items-center gap-2.5">
-                                <FileText className="w-4 h-4 text-burgundy-900" />
-                                <div>
-                                  <div className="font-semibold text-stone-900">{d.docType}</div>
-                                  <div className="text-stone-500 text-[11px]">
-                                    Arquivo: {d.fileName} ({d.fileSizeKb} KB)
+                          {docs.map((d, idx) => {
+                            const canDeleteDoc = canActorAccessDocument({
+                              actorUid: firebaseUser?.id,
+                              actorRole: activeRole,
+                              enrollmentGuardianUid: selectedEnrollment.guardianUid,
+                              action: 'delete',
+                              enrollmentStatus: selectedEnrollment.status,
+                            }).allowed;
+                            const busy = docBusyKey === d.storagePath;
+                            return (
+                              <div
+                                key={d.docId || idx}
+                                className="p-3 bg-[#faf8f6] border border-stone-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="flex items-center gap-2.5">
+                                  <FileText className="w-4 h-4 text-burgundy-900 shrink-0" />
+                                  <div>
+                                    <div className="font-semibold text-stone-900">{d.docType}</div>
+                                    <div className="text-stone-500 text-[11px] font-mono">
+                                      {d.fileName} ({d.fileSizeKb} KB)
+                                      {d.sha256 ? ` · SHA256: ${d.sha256.slice(0, 10)}...` : ''}
+                                    </div>
                                   </div>
                                 </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={async () => {
+                                      setDocBusyKey(d.storagePath);
+                                      const res = await getEnrollmentDocumentSignedUrl({
+                                        enrollmentId: selectedEnrollment.enrollmentId,
+                                        storagePath: d.storagePath,
+                                        action: 'view',
+                                        displayFileName: d.fileName,
+                                      });
+                                      setDocBusyKey(null);
+                                      if (!res.ok || !res.signedUrl) {
+                                        setFeedback({
+                                          type: 'error',
+                                          text: res.error || 'Falha ao gerar link assinado.',
+                                        });
+                                        return;
+                                      }
+                                      setPreviewDoc({
+                                        title: d.docType,
+                                        fileName: d.fileName,
+                                        mimeType: d.mimeType,
+                                        signedUrl: res.signedUrl,
+                                        expiresInSeconds: res.expiresInSeconds,
+                                      });
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-stone-300 text-stone-800 font-semibold text-[11px] rounded-lg hover:bg-stone-100 cursor-pointer"
+                                  >
+                                    <Eye className="w-3 h-3" />
+                                    <span>Visualizar</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={async () => {
+                                      setDocBusyKey(d.storagePath);
+                                      const res = await getEnrollmentDocumentSignedUrl({
+                                        enrollmentId: selectedEnrollment.enrollmentId,
+                                        storagePath: d.storagePath,
+                                        action: 'download',
+                                        displayFileName: d.fileName,
+                                      });
+                                      setDocBusyKey(null);
+                                      if (!res.ok || !res.signedUrl) {
+                                        setFeedback({
+                                          type: 'error',
+                                          text: res.error || 'Falha ao gerar download assinado.',
+                                        });
+                                        return;
+                                      }
+                                      const a = document.createElement('a');
+                                      a.href = res.signedUrl;
+                                      a.download = d.fileName;
+                                      a.rel = 'noopener noreferrer';
+                                      a.click();
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-burgundy-900 text-white font-semibold text-[11px] rounded-lg hover:bg-burgundy-800 cursor-pointer"
+                                  >
+                                    <Download className="w-3 h-3" />
+                                    <span>Baixar</span>
+                                  </button>
+                                  {canDeleteDoc && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={async () => {
+                                        setDocBusyKey(d.storagePath);
+                                        const res = await deleteEnrollmentDocument({
+                                          enrollmentId: selectedEnrollment.enrollmentId,
+                                          storagePath: d.storagePath,
+                                        });
+                                        setDocBusyKey(null);
+                                        setFeedback({
+                                          type: res.ok ? 'success' : 'error',
+                                          text: res.message,
+                                        });
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-red-50 text-red-800 border border-red-200 font-semibold text-[11px] rounded-lg hover:bg-red-100 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      <span>Excluir</span>
+                                    </button>
+                                  )}
+                                </div>
                               </div>
-                              <span className="text-emerald-700 font-semibold text-[11px] bg-emerald-50 px-2 py-0.5 rounded">
-                                Recebido ✓
-                              </span>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       );
                     })()}
@@ -885,6 +1090,40 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
                               </span>
                               <span className="font-mono text-stone-400">
                                 {new Date(h.timestamp).toLocaleDateString('pt-BR')}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Document Storage Audit Logs */}
+                  {(() => {
+                    const docLogs = documentAuditLogs.filter(
+                      (l) => l.enrollmentId === selectedEnrollment.enrollmentId
+                    );
+                    if (docLogs.length === 0) return null;
+                    return (
+                      <div className="space-y-2 pt-2 border-t border-stone-100">
+                        <div className="text-xs font-bold text-stone-700 inline-flex items-center gap-1.5">
+                          <Shield className="w-3.5 h-3.5 text-burgundy-900" />
+                          <span>Registro de Auditoria de Documentos ({docLogs.length})</span>
+                        </div>
+                        <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                          {docLogs.map((log) => (
+                            <div
+                              key={log.id}
+                              className="text-[11px] text-stone-600 bg-[#faf8f6] px-3 py-1.5 rounded-lg border border-stone-200 flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <span>
+                                <strong className="font-mono uppercase text-stone-800">
+                                  {log.action}
+                                </strong>{' '}
+                                ({log.status}) · {log.actorRole} — {log.details || log.storagePath}
+                              </span>
+                              <span className="font-mono text-stone-400">
+                                {new Date(log.createdAt).toLocaleString('pt-BR')}
                               </span>
                             </div>
                           ))}
@@ -992,11 +1231,16 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
             </div>
 
             <div className="space-y-3">
-              {grades.map((g) => {
-                const available = Math.max(0, g.totalVacancies - g.occupiedVacancies);
-                return (
-                  <div
-                    key={g.gradeId}
+              {grades.length === 0 ? (
+                <div className="py-8 text-center text-xs text-stone-500">
+                  Nenhuma turma cadastrada ainda. Use o formulário ao lado para abrir a primeira turma.
+                </div>
+              ) : (
+                grades.map((g) => {
+                  const available = Math.max(0, g.totalVacancies - g.occupiedVacancies);
+                  return (
+                    <div
+                      key={g.gradeId}
                     className="p-4 bg-[#faf8f6] border border-stone-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs"
                   >
                     <div className="space-y-1">
@@ -1024,11 +1268,12 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
                       <button
                         type="button"
                         disabled={g.totalVacancies <= g.occupiedVacancies}
-                        onClick={() =>
-                          updateGradeConfig(g.gradeId, {
+                        onClick={async () => {
+                          const res = await updateGradeConfig(g.gradeId, {
                             totalVacancies: Math.max(g.occupiedVacancies, g.totalVacancies - 1),
-                          })
-                        }
+                          });
+                          setFeedback({ type: res.ok ? 'success' : 'error', text: res.message });
+                        }}
                         className="px-2.5 py-1.5 bg-white border border-stone-300 text-stone-700 rounded-lg hover:bg-stone-100 disabled:opacity-40 font-bold cursor-pointer"
                         title="Reduzir 1 vaga total"
                       >
@@ -1036,11 +1281,12 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
-                          updateGradeConfig(g.gradeId, {
+                        onClick={async () => {
+                          const res = await updateGradeConfig(g.gradeId, {
                             totalVacancies: g.totalVacancies + 1,
-                          })
-                        }
+                          });
+                          setFeedback({ type: res.ok ? 'success' : 'error', text: res.message });
+                        }}
                         className="px-2.5 py-1.5 bg-white border border-stone-300 text-stone-700 rounded-lg hover:bg-stone-100 font-bold cursor-pointer"
                         title="Adicionar +1 vaga total"
                       >
@@ -1048,11 +1294,12 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
-                          updateGradeConfig(g.gradeId, {
+                        onClick={async () => {
+                          const res = await updateGradeConfig(g.gradeId, {
                             enrollmentPeriodOpen: !g.enrollmentPeriodOpen,
-                          })
-                        }
+                          });
+                          setFeedback({ type: res.ok ? 'success' : 'error', text: res.message });
+                        }}
                         className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
                           g.enrollmentPeriodOpen
                             ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
@@ -1063,8 +1310,9 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
                       </button>
                     </div>
                   </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           </section>
         </div>
@@ -1185,13 +1433,20 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
       {/* =================================================================== */}
       {directorTab === 'configuracoes' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          <section className="lg:col-span-6 bg-white border border-stone-200 rounded-2xl p-6 space-y-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const res = await updateOperationalConfig(cfgDraft);
+              setFeedback({ type: res.ok ? 'success' : 'error', text: res.message });
+            }}
+            className="lg:col-span-6 bg-white border border-stone-200 rounded-2xl p-6 space-y-4"
+          >
             <div>
               <h2 className="text-base font-display font-bold text-stone-900">
-                Prazos de Matrícula e Horários da Cantina
+                Prazos de Matrícula, Horários e Privacidade (LGPD)
               </h2>
               <p className="text-xs text-stone-500">
-                Qualquer alteração feita aqui atualiza imediatamente os avisos mostrados aos pais.
+                Edite os parâmetros abaixo e clique em Salvar para gravar diretamente no Supabase.
               </p>
             </div>
 
@@ -1202,9 +1457,9 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
                 </label>
                 <input
                   type="text"
-                  value={operationalConfig.enrollmentPeriodLabel}
+                  value={cfgDraft.enrollmentPeriodLabel}
                   onChange={(e) =>
-                    updateOperationalConfig({ enrollmentPeriodLabel: e.target.value })
+                    setCfgDraft((prev) => ({ ...prev, enrollmentPeriodLabel: e.target.value }))
                   }
                   className="w-full px-3 py-2 border border-stone-300 rounded-lg"
                 />
@@ -1217,9 +1472,9 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
                   </label>
                   <input
                     type="text"
-                    value={operationalConfig.morningOrderWindow}
+                    value={cfgDraft.morningOrderWindow}
                     onChange={(e) =>
-                      updateOperationalConfig({ morningOrderWindow: e.target.value })
+                      setCfgDraft((prev) => ({ ...prev, morningOrderWindow: e.target.value }))
                     }
                     className="w-full px-3 py-2 border border-stone-300 rounded-lg"
                   />
@@ -1230,24 +1485,40 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
                   </label>
                   <input
                     type="text"
-                    value={operationalConfig.afternoonOrderWindow}
+                    value={cfgDraft.afternoonOrderWindow}
                     onChange={(e) =>
-                      updateOperationalConfig({ afternoonOrderWindow: e.target.value })
+                      setCfgDraft((prev) => ({ ...prev, afternoonOrderWindow: e.target.value }))
                     }
                     className="w-full px-3 py-2 border border-stone-300 rounded-lg"
                   />
                 </div>
               </div>
 
+              <div>
+                <label className="block font-semibold text-stone-700 mb-1">
+                  Contato do Encarregado de Privacidade (LGPD / DPO)
+                </label>
+                <input
+                  type="text"
+                  value={cfgDraft.lgpdDpoContact}
+                  onChange={(e) =>
+                    setCfgDraft((prev) => ({ ...prev, lgpdDpoContact: e.target.value }))
+                  }
+                  placeholder="Ex.: privacidade@iest.edu.br"
+                  className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                />
+              </div>
+
               <div className="pt-2">
                 <label className="inline-flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={operationalConfig.allowAuthorizedInPersonPayment}
+                    checked={cfgDraft.allowAuthorizedInPersonPayment}
                     onChange={(e) =>
-                      updateOperationalConfig({
+                      setCfgDraft((prev) => ({
+                        ...prev,
                         allowAuthorizedInPersonPayment: e.target.checked,
-                      })
+                      }))
                     }
                     className="w-4 h-4 rounded border-stone-300 text-burgundy-900"
                   />
@@ -1257,33 +1528,57 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
                 </label>
               </div>
             </div>
-          </section>
+
+            <button
+              type="submit"
+              className="w-full py-2.5 bg-burgundy-900 text-white text-xs font-semibold rounded-lg hover:bg-burgundy-800 transition-colors cursor-pointer"
+            >
+              Salvar Configurações no Supabase
+            </button>
+          </form>
 
           <section className="lg:col-span-6 bg-white border border-stone-200 rounded-2xl p-6 space-y-4">
             <div>
               <h2 className="text-base font-display font-bold text-stone-900">
-                Pessoas e Perfis Cadastrados
+                Pessoas e Perfis Cadastrados (RBAC Supabase)
               </h2>
               <p className="text-xs text-stone-500">
-                Consulte os profissionais da escola e responsáveis cadastrados no portal.
+                Gerencie os perfis de acesso dos profissionais da escola e responsáveis salvos no Supabase.
               </p>
             </div>
 
             <div className="space-y-2.5 max-h-80 overflow-y-auto text-xs">
-              {usersList.map((u) => (
-                <div
-                  key={u.uid}
-                  className="p-3 bg-[#faf8f6] border border-stone-200 rounded-xl flex items-center justify-between"
-                >
-                  <div>
-                    <div className="font-bold text-stone-900">{u.name}</div>
-                    <div className="text-stone-500 text-[11px]">{u.email}</div>
-                  </div>
-                  <span className="px-2.5 py-1 bg-stone-200 text-stone-800 font-semibold text-[11px] rounded-md">
-                    {getRoleFriendlyLabel(u.role)}
-                  </span>
+              {usersList.length === 0 ? (
+                <div className="py-6 text-center text-stone-500">
+                  Nenhum usuário sincronizado no Supabase até o momento.
                 </div>
-              ))}
+              ) : (
+                usersList.map((u) => (
+                  <div
+                    key={u.uid}
+                    className="p-3 bg-[#faf8f6] border border-stone-200 rounded-xl flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div>
+                      <div className="font-bold text-stone-900">{u.name || 'Usuário sem nome'}</div>
+                      <div className="text-stone-500 text-[11px]">{u.email}</div>
+                    </div>
+                    <select
+                      aria-label={`Perfil de acesso de ${u.name || u.email}`}
+                      value={u.role}
+                      onChange={async (e) => {
+                        const res = await updateUserRoleByAdmin(u.uid, e.target.value as UserRole);
+                        setFeedback({ type: res.ok ? 'success' : 'error', text: res.message });
+                      }}
+                      className="px-2.5 py-1.5 border border-stone-300 rounded-lg bg-white text-xs font-semibold text-stone-800"
+                    >
+                      <option value="responsavel">Família / Responsável</option>
+                      <option value="secretaria">Secretaria Escolar</option>
+                      <option value="cozinheira">Equipe da Cozinha</option>
+                      <option value="direcao">Diretor / Administração</option>
+                    </select>
+                  </div>
+                ))
+              )}
             </div>
           </section>
         </div>
@@ -1318,7 +1613,7 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
                 required
                 value={currentPwdInput}
                 onChange={(e) => setCurrentPwdInput(e.target.value)}
-                placeholder="Digite a senha atual (padrão: diretor123)"
+                placeholder="Digite a senha atual do diretor"
                 className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
               />
             </div>
@@ -1332,7 +1627,7 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
                 required
                 value={newPwdInput}
                 onChange={(e) => setNewPwdInput(e.target.value)}
-                placeholder="Mínimo 4 caracteres"
+                placeholder="Mínimo 6 caracteres"
                 className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs"
               />
             </div>
@@ -1360,6 +1655,21 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
           </form>
         </div>
       )}
+
+      <SupabaseAuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        subtitle="Conecte sua conta da Direção ou Secretaria (E-mail/Senha ou Google) para acessar documentos e aprovações."
+      />
+      <DocumentPreviewModal
+        open={Boolean(previewDoc)}
+        onClose={() => setPreviewDoc(null)}
+        title={previewDoc?.title || ''}
+        fileName={previewDoc?.fileName || ''}
+        mimeType={previewDoc?.mimeType}
+        signedUrl={previewDoc?.signedUrl || ''}
+        expiresInSeconds={previewDoc?.expiresInSeconds}
+      />
     </div>
   );
 };

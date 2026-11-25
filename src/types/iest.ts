@@ -34,12 +34,42 @@ export interface StudentRecordDoc {
 }
 
 export interface UploadedDocumentItem {
+  docId?: string;
   docType: string;
   fileName: string;
   fileSizeKb: number;
+  sizeBytes?: number;
+  mimeType?: string;
+  bucket?: string;
   storagePath: string;
+  sha256?: string;
   uploadedAt: string;
   verified: boolean;
+}
+
+export type DocumentAuditAction =
+  | 'upload'
+  | 'view_signed_url'
+  | 'download_signed_url'
+  | 'delete'
+  | 'orphan_cleanup'
+  | 'upload_failed'
+  | 'access_denied';
+
+export interface DocumentAuditLogDoc {
+  id: string;
+  enrollmentId: string;
+  bucket: string;
+  storagePath: string;
+  action: DocumentAuditAction;
+  status: 'success' | 'failed' | 'denied';
+  actorUid: string;
+  actorRole: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  sha256?: string;
+  details?: string;
+  createdAt: string;
 }
 
 export interface EnrollmentHistoryEntry {

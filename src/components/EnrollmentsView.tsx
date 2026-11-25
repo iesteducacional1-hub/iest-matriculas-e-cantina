@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   CheckCircle2,
   FileText,
@@ -16,6 +16,10 @@ import {
   Camera,
   Calendar,
   Check,
+  LogIn,
+  RefreshCw,
+  Eye,
+  Download,
 } from 'lucide-react';
 import { useIestStore } from '../context/IestStoreContext';
 import {
@@ -27,7 +31,14 @@ import {
   OFFICIAL_CONTRACT_PDF_PATH,
   getContractBookPricing,
 } from '../utils/iestRules';
-import { EnrollmentRequestDoc, EnrollmentHistoryEntry } from '../types/iest';
+import { validateEnrollmentFileInBrowser } from '../utils/enrollmentStorage';
+import {
+  EnrollmentRequestDoc,
+  EnrollmentHistoryEntry,
+  UploadedDocumentItem,
+} from '../types/iest';
+import { SupabaseAuthModal } from './SupabaseAuthModal';
+import { DocumentPreviewModal } from './DocumentPreviewModal';
 
 interface EnrollmentsViewProps {
   onNavigate?: (
@@ -36,8 +47,27 @@ interface EnrollmentsViewProps {
 }
 
 export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) => {
-  const { grades, enrollments, currentUser, operationalConfig, submitEnrollmentRequest } =
-    useIestStore();
+  const {
+    firebaseUser,
+    syncingData,
+    refreshDataFromSupabase,
+    grades,
+    enrollments,
+    currentUser,
+    operationalConfig,
+    submitEnrollmentRequest,
+    getEnrollmentDocumentSignedUrl,
+  } = useIestStore();
+
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [previewDoc, setPreviewDoc] = useState<{
+    title: string;
+    fileName: string;
+    mimeType?: string;
+    signedUrl: string;
+    expiresInSeconds?: number;
+  } | null>(null);
+  const [docActionBusy, setDocActionBusy] = useState<string | null>(null);
 
   // Protocol Lookup State
   const [searchQuery, setSearchQuery] = useState('');
@@ -59,32 +89,49 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
   const [selectedGradeId, setSelectedGradeId] = useState(grades[0]?.gradeId || '');
 
   // Etapa 2: Dados do Responsável Legal e Financeiro (conforme Contrato Oficial 2027)
-  const [guardianName, setGuardianName] = useState(currentUser.name);
-  const [guardianNationality, setGuardianNationality] = useState('Brasileira');
-  const [guardianCivilStatus, setGuardianCivilStatus] = useState('Casado(a)');
-  const [guardianProfession, setGuardianProfession] = useState('Profissional / Servidor(a)');
-  const [guardianCpf, setGuardianCpf] = useState(currentUser.cpf || '328.451.908-22');
-  const [guardianRg, setGuardianRg] = useState('202611908 SSP/CE');
-  const [guardianAddress, setGuardianAddress] = useState('Rua Principal, nº 450');
-  const [guardianNeighborhood, setGuardianNeighborhood] = useState('Centro');
-  const [guardianCityState, setGuardianCityState] = useState('Madalena – CE');
-  const [guardianCep, setGuardianCep] = useState('63860-000');
-  const [guardianPhoneFather, setGuardianPhoneFather] = useState(currentUser.phone || '(11) 98765-4321');
-  const [guardianPhoneMother, setGuardianPhoneMother] = useState('(11) 98811-2233');
-  const [altContact1Name, setAltContact1Name] = useState('Roberto Almeida');
-  const [altContact1Phone, setAltContact1Phone] = useState('(11) 97722-4455');
-  const [altContact2Name, setAltContact2Name] = useState('Juliana Costa');
-  const [altContact2Phone, setAltContact2Phone] = useState('(11) 96633-5566');
-  const [guardianEmail, setGuardianEmail] = useState(currentUser.email);
+  const [guardianName, setGuardianName] = useState(currentUser.name || '');
+  const [guardianNationality, setGuardianNationality] = useState('');
+  const [guardianCivilStatus, setGuardianCivilStatus] = useState('');
+  const [guardianProfession, setGuardianProfession] = useState('');
+  const [guardianCpf, setGuardianCpf] = useState(currentUser.cpf || '');
+  const [guardianRg, setGuardianRg] = useState('');
+  const [guardianAddress, setGuardianAddress] = useState('');
+  const [guardianNeighborhood, setGuardianNeighborhood] = useState('');
+  const [guardianCityState, setGuardianCityState] = useState('');
+  const [guardianCep, setGuardianCep] = useState('');
+  const [guardianPhoneFather, setGuardianPhoneFather] = useState(currentUser.phone || '');
+  const [guardianPhoneMother, setGuardianPhoneMother] = useState('');
+  const [altContact1Name, setAltContact1Name] = useState('');
+  const [altContact1Phone, setAltContact1Phone] = useState('');
+  const [altContact2Name, setAltContact2Name] = useState('');
+  const [altContact2Phone, setAltContact2Phone] = useState('');
+  const [guardianEmail, setGuardianEmail] = useState(currentUser.email || '');
   const [guardianRelationship, setGuardianRelationship] = useState<'Pai' | 'Mãe' | 'Tutor(a)' | 'Guardião(ã) legal' | 'Outro'>('Mãe');
+
+  useEffect(() => {
+    if (grades.length > 0 && !grades.some((g) => g.gradeId === selectedGradeId)) {
+      setSelectedGradeId(grades[0].gradeId);
+    }
+  }, [grades, selectedGradeId]);
+
+  useEffect(() => {
+    const name = currentUser.name || '';
+    const cpf = currentUser.cpf || '';
+    const phone = currentUser.phone || '';
+    const email = currentUser.email || '';
+    if (name) setGuardianName((prev) => prev || name);
+    if (cpf) setGuardianCpf((prev) => prev || cpf);
+    if (phone) setGuardianPhoneFather((prev) => prev || phone);
+    if (email) setGuardianEmail((prev) => prev || email);
+  }, [currentUser.name, currentUser.cpf, currentUser.phone, currentUser.email]);
 
   // Etapa 3: Escolhas Contratuais & Financeiras
   const [dueDay, setDueDay] = useState<10 | 15 | 20 | 25>(10);
   const [bookOption, setBookOption] = useState<'vista' | 'parcelado' | 'externo'>('parcelado');
   const [bookInstallmentsCount, setBookInstallmentsCount] = useState<number>(12);
-  const [imageAuth, setImageAuth] = useState<'pendente' | 'autorizado' | 'nao_autorizado'>('autorizado');
-  const [medicalNotes, setMedicalNotes] = useState('Nenhuma restrição alimentar ou alergia medicamentosa.');
-  const [emergencyContact, setEmergencyContact] = useState('Roberto Almeida (Pai) — (11) 98811-2233');
+  const [imageAuth, setImageAuth] = useState<'pendente' | 'autorizado' | 'nao_autorizado'>('pendente');
+  const [medicalNotes, setMedicalNotes] = useState('');
+  const [emergencyContact, setEmergencyContact] = useState('');
 
   // Etapa 4: Documentos Obrigatórios
   const [docFiles, setDocFiles] = useState<
@@ -92,18 +139,18 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
   >([
     {
       docType: 'Certidão de Nascimento ou RG do Aluno',
-      fileName: 'certidao_nascimento_aluno.pdf',
-      fileSizeKb: 380,
+      fileName: '',
+      fileSizeKb: 0,
     },
     {
       docType: 'CPF e Documento com Foto do Responsável',
-      fileName: 'documento_responsavel_cpf.pdf',
-      fileSizeKb: 290,
+      fileName: '',
+      fileSizeKb: 0,
     },
     {
       docType: 'Comprovante de Residência e Carteira de Vacinação Atualizada',
-      fileName: 'comprovante_residencia_vacinas.pdf',
-      fileSizeKb: 450,
+      fileName: '',
+      fileSizeKb: 0,
     },
   ]);
 
@@ -119,7 +166,7 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
     const q = rawQuery.trim().toLowerCase();
     if (!q) {
       setSearchError(
-        'Digite o número do protocolo (ex.: IEST-2027-8491), o nome do aluno ou o CPF do responsável.'
+        'Digite o número do protocolo (ex.: IEST-2027-0001), o nome do aluno ou o CPF do responsável.'
       );
       setSearchedEnrollment(null);
       return;
@@ -156,17 +203,31 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
     window.scrollTo({ top: 180, behavior: 'smooth' });
   };
 
-  const handleFileChange = (index: number, e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (index: number, e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setStepError(null);
+
+    const validation = await validateEnrollmentFileInBrowser(file);
+    if (!validation.ok) {
+      e.target.value = '';
+      setStepError(validation.error || 'Arquivo inválido.');
+      setDocFiles((prev) =>
+        prev.map((item, idx) =>
+          idx === index ? { ...item, file: undefined, fileName: '', fileSizeKb: 0 } : item
+        )
+      );
+      return;
+    }
+
     setDocFiles((prev) =>
       prev.map((item, idx) =>
         idx === index
           ? {
               ...item,
               file,
-              fileName: file.name,
-              fileSizeKb: Math.max(10, Math.round(file.size / 1024)),
+              fileName: validation.sanitizedDisplayName || file.name,
+              fileSizeKb: Math.max(1, Math.round(file.size / 1024)),
             }
           : item
       )
@@ -198,7 +259,7 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
       }
       if (!validateCpfFormat(guardianCpf)) {
         setStepError(
-          'Por favor, informe um CPF válido com 11 números (ex.: 328.451.908-22).'
+          'Por favor, informe um CPF válido com 11 números (ex.: 000.000.000-00).'
         );
         return false;
       }
@@ -230,9 +291,9 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
     }
 
     if (step === 4) {
-      const missingDoc = docFiles.some((d) => !d.fileName.trim());
+      const missingDoc = docFiles.some((d) => !d.file || !d.fileName.trim());
       if (missingDoc) {
-        setStepError('Confirme que todos os 3 documentos obrigatórios estão anexados.');
+        setStepError('Anexe arquivos reais válidos (PDF, PNG, JPG ou WEBP até 5 MB) em todos os 3 documentos obrigatórios.');
         return false;
       }
       return true;
@@ -296,12 +357,18 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
     };
 
     const evidenceSummaryObj = {
-      ipAddress: '192.168.1.55 (Sessão Segura Supabase RLS)',
+      ipAddress: 'Sessão Autenticada Supabase',
       timestamp: new Date().toISOString(),
       declarationAccepted: formalizationDeclaration,
       contractVersion: OFFICIAL_CONTRACT_2027_VERSION,
       contractHash: OFFICIAL_CONTRACT_2027_HASH,
     };
+
+    const resolvedEmergencyContact = altContact1Name.trim()
+      ? altContact1Phone.trim()
+        ? `${altContact1Name.trim()} — ${altContact1Phone.trim()}`
+        : altContact1Name.trim()
+      : emergencyContact.trim();
 
     const res = await submitEnrollmentRequest({
       guardianName,
@@ -313,9 +380,16 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
       studentCpf,
       gradeId: selectedGradeId,
       medicalNotes,
-      emergencyContact: `${altContact1Name} (${guardianRelationship}) — ${altContact1Phone}`,
+      emergencyContact: resolvedEmergencyContact,
       lgpdConsent,
       files: docFiles,
+      contractVersion: OFFICIAL_CONTRACT_2027_VERSION,
+      contractHash: OFFICIAL_CONTRACT_2027_HASH,
+      contractStatus: 'formalizado_eletronicamente',
+      guardianDetails: JSON.stringify(guardianDetailsObj),
+      contractChoices: JSON.stringify(contractChoicesObj),
+      imageAuthorization: imageAuth === 'pendente' ? 'autorizado' : imageAuth,
+      evidenceSummary: JSON.stringify(evidenceSummaryObj),
     });
     setSubmitting(false);
 
@@ -324,20 +398,8 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
       return;
     }
 
-    // Attach contract metadata to created enrollment in local state
-    const enhancedEnr: EnrollmentRequestDoc = {
-      ...res.enrollment,
-      contractVersion: OFFICIAL_CONTRACT_2027_VERSION,
-      contractHash: OFFICIAL_CONTRACT_2027_HASH,
-      contractStatus: 'formalizado_eletronicamente',
-      guardianDetails: JSON.stringify(guardianDetailsObj),
-      contractChoices: JSON.stringify(contractChoicesObj),
-      imageAuthorization: imageAuth === 'pendente' ? 'autorizado' : imageAuth,
-      evidenceSummary: JSON.stringify(evidenceSummaryObj),
-    };
-
-    setCreatedEnrollment(enhancedEnr);
-    setSearchedEnrollment(enhancedEnr);
+    setCreatedEnrollment(res.enrollment);
+    setSearchedEnrollment(res.enrollment);
   };
 
   const handleCopyProtocol = async (protocol: string) => {
@@ -367,10 +429,21 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
           </p>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => refreshDataFromSupabase()}
+            disabled={syncingData}
+            className="inline-flex items-center gap-1.5 px-3.5 py-3 bg-stone-100 text-stone-800 text-xs font-semibold rounded-xl hover:bg-stone-200 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncingData ? 'animate-spin' : ''}`} />
+            <span>Atualizar</span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
+              setSelectedGradeId((prev) => prev || grades[0]?.gradeId || '');
               setCreatedEnrollment(null);
               setStep(1);
               setStepError(null);
@@ -383,6 +456,25 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
           </button>
         </div>
       </div>
+
+      {!firebaseUser && (
+        <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-amber-950">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <strong>Login necessário para enviar ou consultar suas matrículas no Supabase:</strong> Entre com sua conta (E-mail/Senha, Link de Acesso ou Google) antes de formalizar a matrícula para que seu protocolo e documentos privados fiquem salvos na sua conta.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAuthModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-900 text-white font-semibold rounded-xl hover:bg-amber-800 cursor-pointer shrink-0"
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            <span>Entrar na Conta</span>
+          </button>
+        </div>
+      )}
 
       {/* Simple 3-Step Visual Guide */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -518,7 +610,7 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                         required
                         value={studentName}
                         onChange={(e) => setStudentName(e.target.value)}
-                        placeholder="Ex.: Gabriel Costa Almeida"
+                        placeholder="Nome completo do(a) estudante"
                         className="w-full px-3.5 py-2.5 border border-stone-300 rounded-xl text-xs"
                       />
                     </div>
@@ -558,14 +650,18 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                         onChange={(e) => setSelectedGradeId(e.target.value)}
                         className="w-full px-3.5 py-2.5 border border-stone-300 rounded-xl bg-white text-xs font-semibold"
                       >
-                        {grades.map((g) => {
-                          const avail = Math.max(0, g.totalVacancies - g.occupiedVacancies);
-                          return (
-                            <option key={g.gradeId} value={g.gradeId}>
-                              {g.name} — Turno: {g.shift} ({avail} vagas livres)
-                            </option>
-                          );
-                        })}
+                        {grades.length === 0 ? (
+                          <option value="">Nenhuma turma disponível no momento</option>
+                        ) : (
+                          grades.map((g) => {
+                            const avail = Math.max(0, g.totalVacancies - g.occupiedVacancies);
+                            return (
+                              <option key={g.gradeId} value={g.gradeId}>
+                                {g.name} — Turno: {g.shift} ({avail} vagas livres)
+                              </option>
+                            );
+                          })
+                        )}
                       </select>
                     </div>
                   </div>
@@ -872,15 +968,17 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                         <div>
                           <div className="font-bold text-stone-900">{doc.docType}</div>
                           <div className="text-stone-500 text-[11px] font-mono">
-                            Arquivo atual: {doc.fileName} ({doc.fileSizeKb} KB)
+                            {doc.fileName
+                              ? `Arquivo validado: ${doc.fileName} (${doc.fileSizeKb} KB)`
+                              : 'Nenhum arquivo anexado ainda (PDF, PNG, JPG ou WEBP · máx. 5 MB)'}
                           </div>
                         </div>
                         <label className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-stone-100 hover:bg-stone-200 text-stone-800 font-semibold rounded-lg cursor-pointer shrink-0">
                           <Upload className="w-3.5 h-3.5" />
-                          <span>Substituir Arquivo</span>
+                          <span>{doc.fileName ? 'Substituir Arquivo' : 'Anexar Arquivo'}</span>
                           <input
                             type="file"
-                            accept=".pdf,.png,.jpg,.jpeg"
+                            accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp"
                             onChange={(e) => handleFileChange(idx, e)}
                             className="hidden"
                           />
@@ -903,9 +1001,35 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
 
                   {/* Embedded PDF Viewer */}
                   <div className="border-2 border-stone-300 rounded-xl overflow-hidden bg-stone-100 h-[480px] flex flex-col">
-                    <div className="bg-stone-900 text-white px-4 py-2.5 flex items-center justify-between text-xs font-mono">
-                      <span>Arquivo: CONTRATOS - 2027 (1).pdf (15 Páginas)</span>
-                      <span className="text-emerald-400">● Hash SHA-256 Verificado</span>
+                    <div className="bg-stone-900 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span>Arquivo: CONTRATOS - 2027 (1).pdf (15 Páginas)</span>
+                        <span className="text-emerald-400">● Hash SHA-256 Verificado</span>
+                      </div>
+                      <div className="flex items-center gap-2 font-sans">
+                        <a
+                          href={OFFICIAL_CONTRACT_PDF_PATH}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-stone-800 hover:bg-stone-700 border border-stone-600 text-white rounded-md text-[11px] font-semibold transition-colors"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Abrir PDF</span>
+                        </a>
+                        <a
+                          href={OFFICIAL_CONTRACT_PDF_PATH}
+                          download="CONTRATOS-2027-IEST.pdf"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-burgundy-800 hover:bg-burgundy-700 text-white rounded-md text-[11px] font-semibold transition-colors"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>Baixar PDF</span>
+                        </a>
+                      </div>
+                    </div>
+                    <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-[11px] text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        Caso a pré-visualização abaixo fique em branco no seu navegador ou celular, use os botões <strong>Abrir PDF</strong> ou <strong>Baixar PDF</strong> acima.
+                      </span>
                     </div>
                     <div className="flex-1 overflow-y-auto p-4 flex items-center justify-center bg-stone-200">
                       <iframe
@@ -992,19 +1116,31 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={handleFinalSubmit}
-                    className="inline-flex items-center gap-2 px-6 py-3 bg-emerald-700 text-white text-xs font-semibold rounded-xl hover:bg-emerald-800 disabled:opacity-50 cursor-pointer shadow-xs"
-                  >
-                    <ClipboardCheck className="w-4 h-4" />
-                    <span>
-                      {submitting
-                        ? 'Registrando no Supabase...'
-                        : 'Confirmar Formalização & Enviar Matrícula'}
-                    </span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {!firebaseUser && (
+                      <button
+                        type="button"
+                        onClick={() => setAuthModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-4 py-3 bg-amber-800 text-white text-xs font-semibold rounded-xl hover:bg-amber-900 cursor-pointer"
+                      >
+                        <LogIn className="w-4 h-4" />
+                        <span>Entrar na Conta p/ Salvar</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={handleFinalSubmit}
+                      className="inline-flex items-center gap-2 px-6 py-3 bg-emerald-700 text-white text-xs font-semibold rounded-xl hover:bg-emerald-800 disabled:opacity-50 cursor-pointer shadow-xs"
+                    >
+                      <ClipboardCheck className="w-4 h-4" />
+                      <span>
+                        {submitting
+                          ? 'Validando e enviando documentos...'
+                          : 'Confirmar Formalização & Enviar Matrícula'}
+                      </span>
+                    </button>
+                  </div>
                 )}
               </div>
             </>
@@ -1020,8 +1156,8 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
               Já enviou sua matrícula? Consulte o andamento e o contrato aqui
             </h2>
             <p className="text-xs text-stone-500">
-              Digite o código do protocolo (ex.: <span className="font-mono">IEST-2027-8491</span>),
-              o nome do aluno ou o CPF do responsável, ou clique direto no seu protocolo abaixo:
+              Digite o código do protocolo (ex.: <span className="font-mono">IEST-2027-0001</span>),
+              o nome do aluno ou o CPF do responsável:
             </p>
           </div>
         </div>
@@ -1058,7 +1194,7 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
               aria-label="Pesquisar protocolo de matrícula ou CPF"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Digite o Protocolo (ex.: IEST-2027-8491), Nome do Aluno ou CPF..."
+              placeholder="Digite o Protocolo (ex.: IEST-2027-0001), Nome do Aluno ou CPF..."
               className="w-full pl-10 pr-4 py-2.5 text-sm border border-stone-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-burgundy-900"
             />
           </div>
@@ -1124,6 +1260,95 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                   ))}
               </div>
             </div>
+
+            {(() => {
+              const docs: UploadedDocumentItem[] = JSON.parse(
+                searchedEnrollment.documentsSummary || '[]'
+              );
+              if (docs.length === 0) return null;
+              return (
+                <div className="bg-[#faf8f6] border border-stone-200 rounded-xl p-3.5 space-y-2 text-xs">
+                  <div className="font-semibold text-stone-900">
+                    Documentos Armazenados em Bucket Privado ({docs.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {docs.map((docItem, idx) => (
+                      <div
+                        key={docItem.docId || idx}
+                        className="flex flex-wrap items-center justify-between gap-2 bg-white border border-stone-200 rounded-lg px-3 py-2"
+                      >
+                        <div>
+                          <div className="font-semibold text-stone-900">{docItem.docType}</div>
+                          <div className="font-mono text-[11px] text-stone-500">
+                            {docItem.fileName} ({docItem.fileSizeKb} KB)
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={docActionBusy === docItem.storagePath}
+                            onClick={async () => {
+                              setDocActionBusy(docItem.storagePath);
+                              const res = await getEnrollmentDocumentSignedUrl({
+                                enrollmentId: searchedEnrollment.enrollmentId,
+                                storagePath: docItem.storagePath,
+                                action: 'view',
+                                displayFileName: docItem.fileName,
+                              });
+                              setDocActionBusy(null);
+                              if (!res.ok || !res.signedUrl) {
+                                setSearchError(res.error || 'Não foi possível abrir o documento.');
+                                return;
+                              }
+                              setSearchError(null);
+                              setPreviewDoc({
+                                title: docItem.docType,
+                                fileName: docItem.fileName,
+                                mimeType: docItem.mimeType,
+                                signedUrl: res.signedUrl,
+                                expiresInSeconds: res.expiresInSeconds,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-stone-100 hover:bg-stone-200 text-stone-800 rounded-md font-semibold cursor-pointer"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>Visualizar</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={docActionBusy === docItem.storagePath}
+                            onClick={async () => {
+                              setDocActionBusy(docItem.storagePath);
+                              const res = await getEnrollmentDocumentSignedUrl({
+                                enrollmentId: searchedEnrollment.enrollmentId,
+                                storagePath: docItem.storagePath,
+                                action: 'download',
+                                displayFileName: docItem.fileName,
+                              });
+                              setDocActionBusy(null);
+                              if (!res.ok || !res.signedUrl) {
+                                setSearchError(res.error || 'Não foi possível baixar o documento.');
+                                return;
+                              }
+                              setSearchError(null);
+                              const link = document.createElement('a');
+                              link.href = res.signedUrl;
+                              link.download = docItem.fileName;
+                              link.rel = 'noopener noreferrer';
+                              link.click();
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-burgundy-900 hover:bg-burgundy-800 text-white rounded-md font-semibold cursor-pointer"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Baixar</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
       </section>
@@ -1142,65 +1367,71 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {grades.map((grade) => {
-            const available = Math.max(0, grade.totalVacancies - grade.occupiedVacancies);
-            const occupancyPct = Math.min(
-              100,
-              Math.round((grade.occupiedVacancies / Math.max(1, grade.totalVacancies)) * 100)
-            );
-            return (
-              <div
-                key={grade.gradeId}
-                className="bg-white border border-stone-200 rounded-2xl p-5 flex flex-col justify-between space-y-4 hover:border-burgundy-300 transition-colors"
-              >
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs text-stone-500">
-                    <span className="font-medium text-stone-700">{grade.segment}</span>
-                    <span className="px-2 py-0.5 rounded bg-stone-100 text-stone-800 font-semibold">
-                      Turno: {grade.shift}
-                    </span>
-                  </div>
-                  <h3 className="text-base font-display font-bold text-stone-900">{grade.name}</h3>
-                  <div className="pt-1 space-y-1.5">
-                    <div className="flex items-center justify-between text-xs font-mono tabular-nums">
-                      <span className="text-stone-600">
-                        Preenchidas: {grade.occupiedVacancies} de {grade.totalVacancies}
+        {grades.length === 0 ? (
+          <div className="bg-white border border-stone-200 rounded-2xl p-8 text-center text-xs text-stone-500">
+            Nenhuma série ou turma cadastrada pela secretaria/direção no momento.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {grades.map((grade) => {
+              const available = Math.max(0, grade.totalVacancies - grade.occupiedVacancies);
+              const occupancyPct = Math.min(
+                100,
+                Math.round((grade.occupiedVacancies / Math.max(1, grade.totalVacancies)) * 100)
+              );
+              return (
+                <div
+                  key={grade.gradeId}
+                  className="bg-white border border-stone-200 rounded-2xl p-5 flex flex-col justify-between space-y-4 hover:border-burgundy-300 transition-colors"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs text-stone-500">
+                      <span className="font-medium text-stone-700">{grade.segment}</span>
+                      <span className="px-2 py-0.5 rounded bg-stone-100 text-stone-800 font-semibold">
+                        Turno: {grade.shift}
                       </span>
-                      <strong className={available > 0 ? 'text-emerald-700' : 'text-red-600'}>
-                        {available > 0 ? `${available} vagas livres` : 'Sem vagas no momento'}
-                      </strong>
                     </div>
-                    <div className="w-full h-2 bg-stone-100 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-burgundy-900 transition-all"
-                        style={{ width: `${occupancyPct}%` }}
-                      />
+                    <h3 className="text-base font-display font-bold text-stone-900">{grade.name}</h3>
+                    <div className="pt-1 space-y-1.5">
+                      <div className="flex items-center justify-between text-xs font-mono tabular-nums">
+                        <span className="text-stone-600">
+                          Preenchidas: {grade.occupiedVacancies} de {grade.totalVacancies}
+                        </span>
+                        <strong className={available > 0 ? 'text-emerald-700' : 'text-red-600'}>
+                          {available > 0 ? `${available} vagas livres` : 'Sem vagas no momento'}
+                        </strong>
+                      </div>
+                      <div className="w-full h-2 bg-stone-100 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-burgundy-900 transition-all"
+                          style={{ width: `${occupancyPct}%` }}
+                        />
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                <div className="pt-3 border-t border-stone-100 flex items-center justify-between">
-                  <span
-                    className={`text-xs font-semibold ${
-                      grade.enrollmentPeriodOpen ? 'text-emerald-700' : 'text-stone-400'
-                    }`}
-                  >
-                    {grade.enrollmentPeriodOpen ? 'Inscrições Abertas' : 'Inscrições Pausadas'}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={!grade.enrollmentPeriodOpen || available === 0}
-                    onClick={() => handleStartWizardForGrade(grade.gradeId)}
-                    className="px-4 py-2 bg-burgundy-950 text-white text-xs font-semibold rounded-xl hover:bg-burgundy-900 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    Solicitar Vaga &amp; Contrato
-                  </button>
+                  <div className="pt-3 border-t border-stone-100 flex items-center justify-between">
+                    <span
+                      className={`text-xs font-semibold ${
+                        grade.enrollmentPeriodOpen ? 'text-emerald-700' : 'text-stone-400'
+                      }`}
+                    >
+                      {grade.enrollmentPeriodOpen ? 'Inscrições Abertas' : 'Inscrições Pausadas'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!grade.enrollmentPeriodOpen || available === 0}
+                      onClick={() => handleStartWizardForGrade(grade.gradeId)}
+                      className="px-4 py-2 bg-burgundy-950 text-white text-xs font-semibold rounded-xl hover:bg-burgundy-900 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Solicitar Vaga &amp; Contrato
+                    </button>
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Informações sobre Documentação Obrigatória */}
@@ -1233,6 +1464,21 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
           </div>
         </div>
       </section>
+
+      <SupabaseAuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        subtitle="Conecte sua conta para enviar documentos privados e acompanhar sua matrícula."
+      />
+      <DocumentPreviewModal
+        open={Boolean(previewDoc)}
+        onClose={() => setPreviewDoc(null)}
+        title={previewDoc?.title || ''}
+        fileName={previewDoc?.fileName || ''}
+        mimeType={previewDoc?.mimeType}
+        signedUrl={previewDoc?.signedUrl || ''}
+        expiresInSeconds={previewDoc?.expiresInSeconds}
+      />
     </div>
   );
 };

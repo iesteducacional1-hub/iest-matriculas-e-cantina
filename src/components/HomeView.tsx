@@ -11,7 +11,6 @@ import {
   Users,
   ChefHat,
   Sparkles,
-  Clock,
   HelpCircle,
 } from 'lucide-react';
 import { useIestStore, HERO_CAMPUS_IMAGE, IEST_LOGO_IMAGE } from '../context/IestStoreContext';
@@ -39,11 +38,12 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
   const occupiedVacancies = grades.reduce((acc, g) => acc + g.occupiedVacancies, 0);
   const availableVacancies = Math.max(0, totalVacancies - occupiedVacancies);
 
+  const todayIso = new Date().toISOString().slice(0, 10);
   const todayMorningProducts = products.filter(
-    (p) => p.productionDate === '2026-11-05' && p.shift === 'Manhã' && p.active
+    (p) => (p.productionDate === todayIso || p.shift === 'Manhã') && p.active
   );
   const totalAvailableMeals = products
-    .filter((p) => p.productionDate === '2026-11-05' && p.active)
+    .filter((p) => p.active)
     .reduce((acc, p) => acc + p.availableQty, 0);
 
   const handleContactSubmit = (e: React.FormEvent) => {
@@ -58,7 +58,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
       return;
     }
     if (contactPhone.replace(/\D/g, '').length < 10) {
-      setContactError('Informe um telefone ou WhatsApp com DDD (ex.: (11) 98765-4321).');
+      setContactError('Informe um telefone ou WhatsApp válido com DDD.');
       return;
     }
 
@@ -124,36 +124,21 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
                 <span>Pedir Lanche na Cantina</span>
               </button>
             </div>
-
-            <div className="pt-4 border-t border-stone-100 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-stone-600">
-              <span className="inline-flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 text-burgundy-900" />
-                <span>
-                  <strong>Matrículas abertas:</strong> {operationalConfig.enrollmentPeriodLabel}
-                </span>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                <strong>Lanches Manhã:</strong> {operationalConfig.morningOrderWindow}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                <strong>Lanches Tarde:</strong> {operationalConfig.afternoonOrderWindow}
-              </span>
-            </div>
           </div>
 
-          <div className="lg:col-span-5 relative min-h-[280px] lg:min-h-full bg-burgundy-950">
+          <div className="lg:col-span-5 relative min-h-[280px] lg:min-h-full bg-white border-t lg:border-t-0 lg:border-l border-stone-200 flex flex-col justify-between">
             {!imgError ? (
-              <img
-                src={HERO_CAMPUS_IMAGE}
-                alt="Campus moderno do IEST com pátio arborizado e arquitetura contemporânea"
-                referrerPolicy="no-referrer"
-                onError={() => setImgError(true)}
-                className="w-full h-full object-cover"
-              />
+              <div className="flex-1 flex items-center justify-center p-6 sm:p-8 bg-white">
+                <img
+                  src={HERO_CAMPUS_IMAGE}
+                  alt="Brasão Oficial do Instituto Educacional Santa Teresinha (IEST)"
+                  referrerPolicy="no-referrer"
+                  onError={() => setImgError(true)}
+                  className="w-56 h-56 sm:w-64 sm:h-64 object-contain"
+                />
+              </div>
             ) : (
-              <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center bg-gradient-to-br from-burgundy-950 to-burgundy-900 text-white">
+              <div className="w-full flex-1 flex flex-col items-center justify-center p-8 text-center bg-gradient-to-br from-burgundy-950 to-burgundy-900 text-white">
                 <BookOpen className="w-12 h-12 text-burgundy-200 mb-3" />
                 <p className="font-display font-semibold text-lg">Campus IEST</p>
                 <p className="text-xs text-burgundy-100 mt-1">
@@ -161,7 +146,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
                 </p>
               </div>
             )}
-            <div className="absolute inset-0 bg-gradient-to-t from-burgundy-950/90 via-burgundy-950/30 to-transparent flex items-end p-6">
+            <div className="bg-burgundy-950 p-6">
               <div className="text-white space-y-1">
                 <p className="text-xs font-medium text-burgundy-200">
                   Atendimento Rápido para Pais e Alunos
@@ -361,20 +346,26 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
                   <span>Cardápio de Hoje (Turno da Manhã)</span>
                   <span className="text-emerald-700">Pronta Entrega no Intervalo</span>
                 </div>
-                {todayMorningProducts.map((prod) => (
-                  <div
-                    key={prod.productId}
-                    className="flex items-center justify-between text-xs py-1 border-b border-stone-200/70 last:border-b-0"
-                  >
-                    <span className="font-medium text-stone-800">{prod.name}</span>
-                    <span className="font-mono tabular-nums text-stone-600">
-                      {formatBRL(prod.price)} ·{' '}
-                      <strong className="text-emerald-700">
-                        {prod.availableQty} disponíveis
-                      </strong>
-                    </span>
+                {todayMorningProducts.length === 0 ? (
+                  <div className="text-xs text-stone-500 py-2">
+                    Nenhum item cadastrado pela cozinha no cardápio de hoje ainda.
                   </div>
-                ))}
+                ) : (
+                  todayMorningProducts.map((prod) => (
+                    <div
+                      key={prod.productId}
+                      className="flex items-center justify-between text-xs py-1 border-b border-stone-200/70 last:border-b-0"
+                    >
+                      <span className="font-medium text-stone-800">{prod.name}</span>
+                      <span className="font-mono tabular-nums text-stone-600">
+                        {formatBRL(prod.price)} ·{' '}
+                        <strong className="text-emerald-700">
+                          {prod.availableQty} disponíveis
+                        </strong>
+                      </span>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
 
@@ -527,9 +518,11 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
               <div className="flex items-start gap-3">
                 <Phone className="w-4 h-4 text-burgundy-900 shrink-0 mt-0.5" />
                 <div>
-                  <div className="font-semibold text-stone-900">Telefone e Privacidade (LGPD)</div>
+                  <div className="font-semibold text-stone-900">Atendimento e Privacidade (LGPD)</div>
                   <div className="text-stone-600">
-                    Secretaria: (11) 3456-7890 · E-mail: {operationalConfig.lgpdDpoContact}
+                    {operationalConfig.lgpdDpoContact
+                      ? `E-mail de Privacidade (LGPD): ${operationalConfig.lgpdDpoContact}`
+                      : 'Utilize o formulário ao lado para falar com a Secretaria do IEST.'}
                   </div>
                 </div>
               </div>
@@ -580,7 +573,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
                   required
                   value={contactName}
                   onChange={(e) => setContactName(e.target.value)}
-                  placeholder="Ex.: Mariana Costa Almeida"
+                  placeholder="Digite seu nome completo"
                   className="w-full px-3.5 py-2.5 text-sm border border-stone-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-burgundy-900"
                 />
               </div>
@@ -598,7 +591,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
                   required
                   value={contactEmail}
                   onChange={(e) => setContactEmail(e.target.value)}
-                  placeholder="exemplo@email.com.br"
+                  placeholder="seu@email.com"
                   className="w-full px-3.5 py-2.5 text-sm border border-stone-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-burgundy-900"
                 />
               </div>
@@ -618,7 +611,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
                   required
                   value={contactPhone}
                   onChange={(e) => setContactPhone(formatPhoneMask(e.target.value))}
-                  placeholder="(11) 98765-4321"
+                  placeholder="(00) 00000-0000"
                   className="w-full px-3.5 py-2.5 text-sm border border-stone-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-burgundy-900 font-mono"
                 />
               </div>
