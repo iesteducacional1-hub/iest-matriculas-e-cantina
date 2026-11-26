@@ -9,6 +9,9 @@ import {
   normalizeEnrollmentStoragePath,
   isLegacySimulatedStoragePath,
   canActorAccessDocument,
+  maskStoragePathForDiagnostic,
+  validateStoragePathMatchesRlsPolicy,
+  formatStorageDiagnosticSummary,
 } from './enrollmentStorage';
 
 const PDF_MAGIC = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]); // %PDF-1.7
@@ -230,3 +233,69 @@ test('Storage RBAC: aplica controle de acesso por papel e propriedade da matríc
     false
   );
 });
+
+test('Storage Diagnóstico RLS: valida storageKey contra auth.uid(), regex da política e mascara caminho sem vazar PII', () => {
+  const authUid = '17b4e9b5-d399-4882-980c-e7694eb836c0';
+  const enrollmentId = 'enr-1764180000000-a1b2';
+  const validPath = buildPiiFreeEnrollmentStoragePath({
+    ownerUid: authUid,
+    enrollmentId,
+    extension: 'pdf',
+    docUuid: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+  });
+
+  const okRes = validateStoragePathMatchesRlsPolicy(validPath, authUid);
+  assert.equal(okRes.valid, true);
+  assert.equal(okRes.matchesAuthUid, true);
+  assert.equal(okRes.matchesPolicyRegex, true);
+  assert.equal(okRes.firstFolder, authUid);
+  assert.equal(okRes.enrollmentFolder, enrollmentId);
+
+  const masked = maskStoragePathForDiagnostic(validPath);
+  assert.equal(masked, '17b4e9***36c0/enr-1764180000000-a1b2/aaaaaaaa***.pdf');
+  assert.equal(masked.includes(authUid), false);
+
+  // Divergência de primeira pasta vs auth.uid()
+  const mismatchUidRes = validateStoragePathMatchesRlsPolicy(
+    validPath,
+    '99999999-9999-4999-8999-999999999999'
+  );
+  assert.equal(mismatchUidRes.valid, false);
+  assert.equal(mismatchUidRes.matchesAuthUid, false);
+  assert.equal(mismatchUidRes.matchesPolicyRegex, true);
+
+  // Matrícula sem prefixo enr- viola regex da política
+  const badEnrRes = validateStoragePathMatchesRlsPolicy(
+    `${authUid}/mat-2027-01/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.pdf`,
+    authUid
+  );
+  assert.equal(badEnrRes.valid, false);
+  assert.equal(badEnrRes.matchesAuthUid, true);
+  assert.equal(badEnrRes.matchesPolicyRegex, false);
+
+  const summary = formatStorageDiagnosticSummary({
+    bucket: 'enrollment-docs',
+    authenticatedUserId: authUid,
+    firstFolder: okRes.firstFolder,
+    maskedPath: okRes.maskedPath,
+    pathValidation: okRes,
+    sessionValidation: {
+      hasSession: true,
+      sessionUserId: authUid,
+      getUserMatchesSession: true,
+      serverJwtMatchesSession: true,
+      tokenRefreshed: false,
+    },
+    errorDetails: {
+      message: 'new row violates row-level security policy',
+      status: 400,
+      statusCode: '403',
+      error: 'Unauthorized',
+    },
+  });
+  assert.equal(summary.includes('bucket=enrollment-docs'), true);
+  assert.equal(summary.includes('statusCode=403'), true);
+  assert.equal(summary.includes('pathValid=true'), true);
+  assert.equal(summary.includes('sessionValid=true'), true);
+});
+

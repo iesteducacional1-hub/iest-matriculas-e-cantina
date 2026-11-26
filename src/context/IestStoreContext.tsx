@@ -41,7 +41,11 @@ import {
   normalizeEnrollmentStoragePath,
   isLegacySimulatedStoragePath,
   canActorAccessDocument,
+  validateStoragePathMatchesRlsPolicy,
+  formatStorageDiagnosticSummary,
+  type StorageUploadDiagnostic,
 } from '../utils/enrollmentStorage';
+import { isValidUploadedDocumentLink } from '../utils/enrollmentDraftStorage';
 import imgSanduicheAsset from '../assets/images/food_sanduiche_natural_1793894276484.jpg';
 import imgSucoAsset from '../assets/images/food_suco_natural_1793894277807.jpg';
 import imgSalgadoAsset from '../assets/images/food_salgado_assado_1793894278589.jpg';
@@ -164,7 +168,13 @@ interface IestStoreContextValue {
     medicalNotes: string;
     emergencyContact: string;
     lgpdConsent: boolean;
-    files: Array<{ docType: string; file?: File; fileName: string; fileSizeKb: number }>;
+    files: Array<{
+      docType: string;
+      file?: File;
+      fileName: string;
+      fileSizeKb: number;
+      uploadedItem?: UploadedDocumentItem;
+    }>;
     contractVersion?: string;
     contractHash?: string;
     contractStatus?: 'pendente_leitura' | 'formalizado_eletronicamente' | 'aguardando_assinatura_presencial';
@@ -172,13 +182,13 @@ interface IestStoreContextValue {
     contractChoices?: string;
     imageAuthorization?: 'pendente' | 'autorizado' | 'nao_autorizado';
     evidenceSummary?: string;
-  }) => Promise<{ ok: boolean; enrollment?: EnrollmentRequestDoc; error?: string }>;
+  }) => Promise<{ ok: boolean; enrollment?: EnrollmentRequestDoc; error?: string; diagnostic?: string }>;
   resubmitEnrollmentCorrection: (
     enrollmentId: string,
     updatedNotes: string,
     additionalFile?: File,
     additionalDocType?: string
-  ) => Promise<{ ok: boolean; message: string }>;
+  ) => Promise<{ ok: boolean; message: string; diagnostic?: string }>;
   getEnrollmentDocumentSignedUrl: (params: {
     enrollmentId: string;
     storagePath: string;
@@ -1643,7 +1653,7 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         mimeType: params.mimeType,
         sizeBytes: params.sizeBytes,
         sha256: params.sha256,
-        details: params.details?.slice(0, 400),
+        details: params.details?.slice(0, 1000),
         createdAt: now,
       };
       setDocumentAuditLogs((prev) => [logEntry, ...prev].slice(0, 120));
@@ -1664,8 +1674,8 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       enrollmentId: string;
       ownerUid: string;
     }): Promise<
-      | { ok: true; item: UploadedDocumentItem; storageKey: string }
-      | { ok: false; error: string }
+      | { ok: true; item: UploadedDocumentItem; storageKey: string; diagnostic?: StorageUploadDiagnostic }
+      | { ok: false; error: string; diagnostic?: StorageUploadDiagnostic }
     > => {
       const clientCheck = await validateEnrollmentFileInBrowser(params.file);
       if (!clientCheck.ok || !clientCheck.extension || !clientCheck.normalizedMime) {
@@ -1675,12 +1685,47 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         };
       }
 
-      const { data: sessionData } = await supabase.auth.getSession();
-      const accessToken = sessionData.session?.access_token;
-      if (!accessToken) {
+      let tokenRefreshed = false;
+      let { data: sessionData } = await supabase.auth.getSession();
+      let activeSession = sessionData.session;
+
+      if (
+        activeSession &&
+        typeof activeSession.expires_at === 'number' &&
+        activeSession.expires_at * 1000 - Date.now() < 30_000
+      ) {
+        const { data: refreshed } = await supabase.auth.refreshSession();
+        if (refreshed.session) {
+          activeSession = refreshed.session;
+          tokenRefreshed = true;
+        }
+      }
+
+      const accessToken = activeSession?.access_token;
+      const sessionUserId = activeSession?.user?.id || null;
+      if (!accessToken || !sessionUserId) {
         return {
           ok: false,
           error: 'Sua sessão expirou. Entre novamente na sua conta para enviar documentos.',
+        };
+      }
+
+      const { data: userData, error: userErr } = await supabase.auth.getUser(accessToken);
+      const getUserUid = userData.user?.id || null;
+      const getUserMatchesSession = Boolean(getUserUid) && getUserUid === sessionUserId;
+      if (userErr || !getUserUid || !getUserMatchesSession) {
+        console.warn('[IEST Storage Session Diagnostic]', {
+          hasSession: Boolean(accessToken),
+          sessionUserId,
+          getUserUid,
+          getUserMatchesSession,
+          tokenRefreshed,
+          errorMessage: userErr?.message || 'Divergência entre getSession() e getUser().',
+        });
+        return {
+          ok: false,
+          error:
+            'Sessão Supabase inválida ou expirada durante o envio. Saia e entre novamente na sua conta.',
         };
       }
 
@@ -1689,6 +1734,7 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       let serverMime = clientCheck.normalizedMime;
       let serverExtension = clientCheck.extension;
       let sanitizedDisplayName = clientCheck.sanitizedDisplayName || params.file.name;
+      let serverVerifiedUid: string | null = null;
 
       try {
         const valRes = await fetch('/api/enrollments/validate-document', {
@@ -1715,11 +1761,22 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         serverMime = valData.mimeType || serverMime;
         serverExtension = valData.extension || serverExtension;
         sanitizedDisplayName = valData.sanitizedDisplayName || sanitizedDisplayName;
+        serverVerifiedUid = typeof valData.uid === 'string' ? valData.uid : null;
       } catch {
         return {
           ok: false,
           error:
             'Falha de comunicação ao validar o documento no servidor. Nenhum arquivo foi confirmado.',
+        };
+      }
+
+      const serverJwtMatchesSession =
+        !serverVerifiedUid || serverVerifiedUid === getUserUid;
+      if (!serverJwtMatchesSession) {
+        return {
+          ok: false,
+          error:
+            'Divergência detectada entre o usuário validado no servidor e a sessão ativa. Entre novamente na sua conta.',
         };
       }
 
@@ -1731,12 +1788,80 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               .slice(2, 14)
               .padEnd(12, '0')}`;
 
-      const storageKey = buildPiiFreeEnrollmentStoragePath({
-        ownerUid: params.ownerUid,
-        enrollmentId: params.enrollmentId,
-        extension: serverExtension,
-        docUuid: docId,
-      });
+      const authoritativeOwnerUid = getUserUid;
+      let storageKey = '';
+      try {
+        storageKey = buildPiiFreeEnrollmentStoragePath({
+          ownerUid: authoritativeOwnerUid,
+          enrollmentId: params.enrollmentId,
+          extension: serverExtension,
+          docUuid: docId,
+        });
+      } catch (pathBuildErr: any) {
+        const candidatePath = `${authoritativeOwnerUid}/${params.enrollmentId}/${docId}.${serverExtension}`;
+        const failedPathValidation = validateStoragePathMatchesRlsPolicy(
+          candidatePath,
+          authoritativeOwnerUid
+        );
+        const buildDiag: StorageUploadDiagnostic = {
+          bucket: ENROLLMENT_DOCS_BUCKET,
+          authenticatedUserId: authoritativeOwnerUid,
+          firstFolder: failedPathValidation.firstFolder,
+          maskedPath: failedPathValidation.maskedPath,
+          pathValidation: failedPathValidation,
+          sessionValidation: {
+            hasSession: true,
+            sessionUserId,
+            getUserMatchesSession,
+            serverJwtMatchesSession,
+            tokenRefreshed,
+          },
+          errorDetails: {
+            message: pathBuildErr?.message || failedPathValidation.reason,
+          },
+        };
+        console.warn('[IEST Storage Upload Diagnostic]', buildDiag);
+        return {
+          ok: false,
+          error:
+            pathBuildErr?.message ||
+            failedPathValidation.reason ||
+            'Caminho do documento inválido para as regras RLS.',
+          diagnostic: buildDiag,
+        };
+      }
+
+      const pathValidation = validateStoragePathMatchesRlsPolicy(
+        storageKey,
+        authoritativeOwnerUid
+      );
+      const sessionValidation = {
+        hasSession: true,
+        sessionUserId,
+        getUserMatchesSession,
+        serverJwtMatchesSession,
+        tokenRefreshed,
+      };
+
+      if (!pathValidation.valid) {
+        const pathDiag: StorageUploadDiagnostic = {
+          bucket: ENROLLMENT_DOCS_BUCKET,
+          authenticatedUserId: authoritativeOwnerUid,
+          firstFolder: pathValidation.firstFolder,
+          maskedPath: pathValidation.maskedPath,
+          pathValidation,
+          sessionValidation,
+          errorDetails: {
+            message: pathValidation.reason,
+          },
+        };
+        console.warn('[IEST Storage Upload Diagnostic]', pathDiag);
+        return {
+          ok: false,
+          error: pathValidation.reason || 'Caminho do documento inválido para as regras RLS.',
+          diagnostic: pathDiag,
+        };
+      }
 
       const { data: upData, error: upErr } = await supabase.storage
         .from(ENROLLMENT_DOCS_BUCKET)
@@ -1744,13 +1869,39 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           contentType: serverMime,
           cacheControl: '300',
           upsert: false,
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
         });
 
       if (upErr || !upData?.path) {
-        const errMsg = upErr?.message || 'Erro desconhecido no envio para o Storage.';
+        const rawErr = upErr as unknown as {
+          message?: string;
+          status?: number;
+          statusCode?: string;
+          error?: string;
+          code?: string;
+        } | null;
+        const errMsg = rawErr?.message || 'Erro desconhecido no envio para o Storage.';
+        const diagnostic: StorageUploadDiagnostic = {
+          bucket: ENROLLMENT_DOCS_BUCKET,
+          authenticatedUserId: authoritativeOwnerUid,
+          firstFolder: pathValidation.firstFolder,
+          maskedPath: pathValidation.maskedPath,
+          pathValidation,
+          sessionValidation,
+          errorDetails: {
+            message: rawErr?.message,
+            status: rawErr?.status,
+            statusCode: rawErr?.statusCode,
+            error: rawErr?.error || rawErr?.code,
+          },
+        };
+        console.warn('[IEST Storage Upload Diagnostic]', diagnostic);
         return {
           ok: false,
-          error: `Não foi possível enviar "${params.docType}" para o Supabase Storage (${errMsg}).`,
+          error: `Não foi possível enviar "${params.docType}" para o Supabase Storage (${errMsg}${rawErr?.statusCode ? ` · código ${rawErr.statusCode}` : ''}).`,
+          diagnostic,
         };
       }
 
@@ -1815,7 +1966,13 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     medicalNotes: string;
     emergencyContact: string;
     lgpdConsent: boolean;
-    files: Array<{ docType: string; file?: File; fileName: string; fileSizeKb: number }>;
+    files: Array<{
+      docType: string;
+      file?: File;
+      fileName: string;
+      fileSizeKb: number;
+      uploadedItem?: UploadedDocumentItem;
+    }>;
     contractVersion?: string;
     contractHash?: string;
     contractStatus?: 'pendente_leitura' | 'formalizado_eletronicamente' | 'aguardando_assinatura_presencial';
@@ -1823,7 +1980,7 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     contractChoices?: string;
     imageAuthorization?: 'pendente' | 'autorizado' | 'nao_autorizado';
     evidenceSummary?: string;
-  }): Promise<{ ok: boolean; enrollment?: EnrollmentRequestDoc; error?: string }> => {
+  }): Promise<{ ok: boolean; enrollment?: EnrollmentRequestDoc; error?: string; diagnostic?: string }> => {
     if (!firebaseUser) {
       return {
         ok: false,
@@ -1844,7 +2001,15 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return { ok: false, error: 'Selecione uma série/turma válida.' };
     }
 
-    if (!payload.files || payload.files.length === 0 || payload.files.some((f) => !(f.file instanceof File))) {
+    if (
+      !payload.files ||
+      payload.files.length === 0 ||
+      payload.files.some(
+        (f) =>
+          !(f.file instanceof File) &&
+          !isValidUploadedDocumentLink(f.uploadedItem, firebaseUser.id)
+      )
+    ) {
       return {
         ok: false,
         error:
@@ -1861,6 +2026,11 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const uploadedKeys: string[] = [];
 
     for (const f of payload.files) {
+      if (!f.file && isValidUploadedDocumentLink(f.uploadedItem, firebaseUser.id)) {
+        uploadedItems.push(f.uploadedItem);
+        continue;
+      }
+
       if (!f.file) {
         await rollbackOrphanedStorageFiles(
           enrollmentId,
@@ -1881,14 +2051,17 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       });
 
       if (!uploadRes.ok) {
+        const diagSummary = uploadRes.diagnostic
+          ? formatStorageDiagnosticSummary(uploadRes.diagnostic)
+          : undefined;
         await recordDocumentAuditEvent({
           enrollmentId,
-          storagePath: `${firebaseUser.id}/${enrollmentId}/failed`,
+          storagePath: uploadRes.diagnostic?.maskedPath || `${firebaseUser.id}/${enrollmentId}/failed`,
           action: 'upload_failed',
           status: 'failed',
           mimeType: f.file.type,
           sizeBytes: f.file.size,
-          details: uploadRes.error,
+          details: diagSummary || uploadRes.error,
         });
         await rollbackOrphanedStorageFiles(
           enrollmentId,
@@ -1898,6 +2071,7 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return {
           ok: false,
           error: `${uploadRes.error} Nenhum documento parcial foi mantido e a matrícula NÃO foi confirmada.`,
+          diagnostic: diagSummary,
         };
       }
 
@@ -2000,7 +2174,7 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     updatedNotes: string,
     additionalFile?: File,
     additionalDocType?: string
-  ): Promise<{ ok: boolean; message: string }> => {
+  ): Promise<{ ok: boolean; message: string; diagnostic?: string }> => {
     if (!firebaseUser) {
       return {
         ok: false,
@@ -2044,16 +2218,20 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ownerUid: firebaseUser.id,
       });
       if (!uploadRes.ok) {
+        const diagSummary = uploadRes.diagnostic
+          ? formatStorageDiagnosticSummary(uploadRes.diagnostic)
+          : undefined;
         await recordDocumentAuditEvent({
           enrollmentId,
-          storagePath: `${firebaseUser.id}/${enrollmentId}/correction-failed`,
+          storagePath:
+            uploadRes.diagnostic?.maskedPath || `${firebaseUser.id}/${enrollmentId}/correction-failed`,
           action: 'upload_failed',
           status: 'failed',
           mimeType: additionalFile.type,
           sizeBytes: additionalFile.size,
-          details: uploadRes.error,
+          details: diagSummary || uploadRes.error,
         });
-        return { ok: false, message: uploadRes.error };
+        return { ok: false, message: uploadRes.error, diagnostic: diagSummary };
       }
       uploadedKeyForRollback = uploadRes.storageKey;
       uploadedDocItem = uploadRes.item;
@@ -2154,17 +2332,19 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
     }
 
+    const normalizedPath = normalizeEnrollmentStoragePath(params.storagePath);
     const target = enrollments.find((e) => e.enrollmentId === params.enrollmentId);
-    if (!target) {
+    const isDraftOwnerPath = normalizedPath.startsWith(`${firebaseUser.id}/`);
+    if (!target && !isDraftOwnerPath) {
       return { ok: false, error: 'Matrícula não encontrada.' };
     }
 
     const perm = canActorAccessDocument({
       actorUid: firebaseUser.id,
       actorRole: activeRole,
-      enrollmentGuardianUid: target.guardianUid,
+      enrollmentGuardianUid: target ? target.guardianUid : firebaseUser.id,
       action: params.action,
-      enrollmentStatus: target.status,
+      enrollmentStatus: target?.status,
     });
     if (!perm.allowed) {
       await recordDocumentAuditEvent({
@@ -2177,7 +2357,6 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return { ok: false, error: perm.reason };
     }
 
-    const normalizedPath = normalizeEnrollmentStoragePath(params.storagePath);
     if (isLegacySimulatedStoragePath(normalizedPath)) {
       return {
         ok: false,

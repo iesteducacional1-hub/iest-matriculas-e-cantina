@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   CheckCircle2,
   FileText,
@@ -20,6 +20,9 @@ import {
   RefreshCw,
   Eye,
   Download,
+  Clock,
+  Trash2,
+  WifiOff,
 } from 'lucide-react';
 import { useIestStore } from '../context/IestStoreContext';
 import {
@@ -32,6 +35,18 @@ import {
   getContractBookPricing,
 } from '../utils/iestRules';
 import { validateEnrollmentFileInBrowser } from '../utils/enrollmentStorage';
+import {
+  WizardDocFileState,
+  EnrollmentDraftFormData,
+  createEmptyDocSlots,
+  getEnrollmentDraftOwnerScope,
+  sanitizeDocSlotsForDraftPersistence,
+  restoreDocSlotsFromDraft,
+  hasMeaningfulDraftData,
+  loadEnrollmentDraft,
+  saveEnrollmentDraft,
+  deleteEnrollmentDraft,
+} from '../utils/enrollmentDraftStorage';
 import {
   EnrollmentRequestDoc,
   EnrollmentHistoryEntry,
@@ -49,6 +64,7 @@ interface EnrollmentsViewProps {
 export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) => {
   const {
     firebaseUser,
+    authReady,
     syncingData,
     refreshDataFromSupabase,
     grades,
@@ -79,6 +95,7 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
   const [wizardOpen, setWizardOpen] = useState(false);
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
   const [stepError, setStepError] = useState<string | null>(null);
+  const [stepDiagnostic, setStepDiagnostic] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [createdEnrollment, setCreatedEnrollment] = useState<EnrollmentRequestDoc | null>(null);
 
@@ -134,33 +151,435 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
   const [emergencyContact, setEmergencyContact] = useState('');
 
   // Etapa 4: Documentos Obrigatórios
-  const [docFiles, setDocFiles] = useState<
-    Array<{ docType: string; file?: File; fileName: string; fileSizeKb: number }>
-  >([
-    {
-      docType: 'Certidão de Nascimento ou RG do Aluno',
-      fileName: '',
-      fileSizeKb: 0,
-    },
-    {
-      docType: 'CPF e Documento com Foto do Responsável',
-      fileName: '',
-      fileSizeKb: 0,
-    },
-    {
-      docType: 'Comprovante de Residência e Carteira de Vacinação Atualizada',
-      fileName: '',
-      fileSizeKb: 0,
-    },
-  ]);
+  const [docFiles, setDocFiles] = useState<WizardDocFileState[]>(() => createEmptyDocSlots());
 
   // Etapa 5 & 6: Contrato Oficial & Formalização Eletrônica
   const [contractReadConfirmed, setContractReadConfirmed] = useState(false);
   const [formalizationDeclaration, setFormalizationDeclaration] = useState(false);
   const [lgpdConsent, setLgpdConsent] = useState(true);
 
+  // Autosave & Recuperação de Rascunhos (IndexedDB)
+  const [autosaveState, setAutosaveState] = useState<{
+    status: 'idle' | 'saving' | 'saved' | 'error';
+    lastSavedAtMs: number | null;
+    errorMessage?: string;
+  }>({ status: 'idle', lastSavedAtMs: null });
+  const [recoveredDraftInfo, setRecoveredDraftInfo] = useState<{
+    currentStep: 1 | 2 | 3 | 4 | 5 | 6;
+    updatedAtMs: number;
+    isGuest: boolean;
+  } | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
+  const activeDraftUid = firebaseUser?.id || null;
+  const activeOwnerScope = getEnrollmentDraftOwnerScope(activeDraftUid);
+  const lastLoadedScopeRef = useRef<string | null>(null);
+  const hydratedScopeRef = useRef<string | null>(null);
+  const hydrationBusyRef = useRef<boolean>(false);
+  const draftMetaRef = useRef<{ draftId: string; createdAtMs: number } | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const selectedGrade = grades.find((g) => g.gradeId === selectedGradeId);
   const bookPricing = getContractBookPricing(selectedGrade?.name || 'Ensino Fundamental');
+
+  const resetFormToDefaults = useCallback(
+    (preserveAuthProfile: boolean) => {
+      setStep(1);
+      setStepError(null);
+      setCreatedEnrollment(null);
+      setStudentName('');
+      setStudentBirthDate('');
+      setStudentCpf('');
+      setSelectedGradeId(grades[0]?.gradeId || '');
+      setGuardianName(preserveAuthProfile ? currentUser.name || '' : '');
+      setGuardianRelationship('Mãe');
+      setGuardianNationality('');
+      setGuardianCivilStatus('');
+      setGuardianProfession('');
+      setGuardianCpf(preserveAuthProfile ? currentUser.cpf || '' : '');
+      setGuardianRg('');
+      setGuardianEmail(preserveAuthProfile ? currentUser.email || '' : '');
+      setGuardianAddress('');
+      setGuardianNeighborhood('');
+      setGuardianCityState('');
+      setGuardianCep('');
+      setGuardianPhoneFather(preserveAuthProfile ? currentUser.phone || '' : '');
+      setGuardianPhoneMother('');
+      setAltContact1Name('');
+      setAltContact1Phone('');
+      setAltContact2Name('');
+      setAltContact2Phone('');
+      setDueDay(10);
+      setBookOption('parcelado');
+      setBookInstallmentsCount(12);
+      setImageAuth('pendente');
+      setMedicalNotes('');
+      setEmergencyContact('');
+      setDocFiles(createEmptyDocSlots());
+      setContractReadConfirmed(false);
+      setFormalizationDeclaration(false);
+      setLgpdConsent(true);
+    },
+    [grades, currentUser.name, currentUser.cpf, currentUser.email, currentUser.phone]
+  );
+
+  const latestDraftSnapshotRef = useRef<{
+    authUid: string | null;
+    ownerScope: string;
+    wizardOpen: boolean;
+    step: 1 | 2 | 3 | 4 | 5 | 6;
+    createdEnrollment: EnrollmentRequestDoc | null;
+    formData: EnrollmentDraftFormData;
+    baselineProfile: {
+      name?: string;
+      cpf?: string;
+      phone?: string;
+      email?: string;
+      defaultGradeId?: string;
+    };
+  } | null>(null);
+
+  latestDraftSnapshotRef.current = {
+    authUid: activeDraftUid,
+    ownerScope: activeOwnerScope,
+    wizardOpen,
+    step,
+    createdEnrollment,
+    formData: {
+      studentName,
+      studentBirthDate,
+      studentCpf,
+      selectedGradeId,
+      guardianName,
+      guardianRelationship,
+      guardianNationality,
+      guardianCivilStatus,
+      guardianProfession,
+      guardianCpf,
+      guardianRg,
+      guardianEmail,
+      guardianAddress,
+      guardianNeighborhood,
+      guardianCityState,
+      guardianCep,
+      guardianPhoneFather,
+      guardianPhoneMother,
+      altContact1Name,
+      altContact1Phone,
+      altContact2Name,
+      altContact2Phone,
+      dueDay,
+      bookOption,
+      bookInstallmentsCount,
+      imageAuth,
+      medicalNotes,
+      emergencyContact,
+      documents: sanitizeDocSlotsForDraftPersistence(docFiles, activeDraftUid),
+      contractReadConfirmed,
+      formalizationDeclaration,
+      lgpdConsent,
+    },
+    baselineProfile: {
+      name: currentUser.name,
+      cpf: currentUser.cpf,
+      phone: currentUser.phone,
+      email: currentUser.email,
+      defaultGradeId: grades[0]?.gradeId || '',
+    },
+  };
+
+  const flushAutosaveNow = useCallback(async () => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+
+    const snap = latestDraftSnapshotRef.current;
+    if (
+      !snap ||
+      !authReady ||
+      hydrationBusyRef.current ||
+      hydratedScopeRef.current !== snap.ownerScope ||
+      snap.createdEnrollment
+    ) {
+      return;
+    }
+
+    const meaningful = hasMeaningfulDraftData(
+      snap.formData,
+      snap.step,
+      snap.baselineProfile
+    );
+    if (!meaningful && !draftMetaRef.current) {
+      return;
+    }
+
+    setAutosaveState((prev) => ({
+      status: 'saving',
+      lastSavedAtMs: prev.lastSavedAtMs,
+    }));
+
+    const res = await saveEnrollmentDraft({
+      authUid: snap.authUid,
+      wizardOpen: snap.wizardOpen,
+      currentStep: snap.step,
+      formData: snap.formData,
+      existingDraftId: draftMetaRef.current?.draftId,
+      existingCreatedAtMs: draftMetaRef.current?.createdAtMs,
+      baselineProfile: snap.baselineProfile,
+    });
+
+    if (res.skippedEmpty) {
+      setAutosaveState((prev) => ({
+        status: prev.lastSavedAtMs ? 'saved' : 'idle',
+        lastSavedAtMs: prev.lastSavedAtMs,
+      }));
+      return;
+    }
+
+    if (res.ok && res.record) {
+      draftMetaRef.current = {
+        draftId: res.record.draftId,
+        createdAtMs: res.record.createdAtMs,
+      };
+      setAutosaveState({
+        status: 'saved',
+        lastSavedAtMs: res.record.updatedAtMs,
+      });
+    } else {
+      setAutosaveState((prev) => ({
+        status: 'error',
+        lastSavedAtMs: prev.lastSavedAtMs,
+        errorMessage: res.error || 'Erro ao salvar. Tente novamente.',
+      }));
+    }
+  }, [authReady]);
+
+  // Carregamento inicial e troca segura de conta (separação estrita por usuário/dispositivo)
+  useEffect(() => {
+    if (!authReady) return;
+    if (lastLoadedScopeRef.current === activeOwnerScope && hydratedScopeRef.current === activeOwnerScope) {
+      return;
+    }
+
+    let cancelled = false;
+    const isAccountSwitch =
+      lastLoadedScopeRef.current !== null && lastLoadedScopeRef.current !== activeOwnerScope;
+
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+
+    hydrationBusyRef.current = true;
+    hydratedScopeRef.current = null;
+
+    if (isAccountSwitch) {
+      draftMetaRef.current = null;
+      setRecoveredDraftInfo(null);
+      setAutosaveState({ status: 'idle', lastSavedAtMs: null });
+      resetFormToDefaults(Boolean(activeDraftUid));
+      setWizardOpen(false);
+    }
+
+    lastLoadedScopeRef.current = activeOwnerScope;
+
+    (async () => {
+      const loaded = await loadEnrollmentDraft(activeDraftUid);
+      if (cancelled) return;
+
+      if (loaded.ok && loaded.draft) {
+        const d = loaded.draft;
+        const f = d.formData;
+        draftMetaRef.current = {
+          draftId: d.draftId,
+          createdAtMs: d.createdAtMs,
+        };
+        setStudentName(f.studentName);
+        setStudentBirthDate(f.studentBirthDate);
+        setStudentCpf(f.studentCpf);
+        if (f.selectedGradeId) {
+          setSelectedGradeId(f.selectedGradeId);
+        }
+        setGuardianName(f.guardianName);
+        setGuardianRelationship(f.guardianRelationship);
+        setGuardianNationality(f.guardianNationality);
+        setGuardianCivilStatus(f.guardianCivilStatus);
+        setGuardianProfession(f.guardianProfession);
+        setGuardianCpf(f.guardianCpf);
+        setGuardianRg(f.guardianRg);
+        setGuardianEmail(f.guardianEmail);
+        setGuardianAddress(f.guardianAddress);
+        setGuardianNeighborhood(f.guardianNeighborhood);
+        setGuardianCityState(f.guardianCityState);
+        setGuardianCep(f.guardianCep);
+        setGuardianPhoneFather(f.guardianPhoneFather);
+        setGuardianPhoneMother(f.guardianPhoneMother);
+        setAltContact1Name(f.altContact1Name);
+        setAltContact1Phone(f.altContact1Phone);
+        setAltContact2Name(f.altContact2Name);
+        setAltContact2Phone(f.altContact2Phone);
+        setDueDay(f.dueDay);
+        setBookOption(f.bookOption);
+        setBookInstallmentsCount(f.bookInstallmentsCount);
+        setImageAuth(f.imageAuth);
+        setMedicalNotes(f.medicalNotes);
+        setEmergencyContact(f.emergencyContact);
+        setDocFiles(restoreDocSlotsFromDraft(f.documents, activeDraftUid));
+        setContractReadConfirmed(f.contractReadConfirmed);
+        setFormalizationDeclaration(f.formalizationDeclaration);
+        setLgpdConsent(f.lgpdConsent);
+        setStep(d.currentStep);
+        setWizardOpen(d.wizardOpen);
+        setStepError(null);
+        setRecoveredDraftInfo({
+          currentStep: d.currentStep,
+          updatedAtMs: d.updatedAtMs,
+          isGuest: !activeDraftUid,
+        });
+        setAutosaveState({
+          status: 'saved',
+          lastSavedAtMs: d.updatedAtMs,
+        });
+      } else {
+        draftMetaRef.current = null;
+        setRecoveredDraftInfo(null);
+      }
+
+      hydratedScopeRef.current = activeOwnerScope;
+      hydrationBusyRef.current = false;
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, activeDraftUid, activeOwnerScope, resetFormToDefaults]);
+
+  // Salvamento automático contínuo com debounce curto (350ms) em todas as 6 etapas
+  useEffect(() => {
+    if (
+      !authReady ||
+      hydrationBusyRef.current ||
+      hydratedScopeRef.current !== activeOwnerScope ||
+      createdEnrollment
+    ) {
+      return;
+    }
+
+    const snap = latestDraftSnapshotRef.current;
+    if (!snap) return;
+
+    const meaningful = hasMeaningfulDraftData(
+      snap.formData,
+      snap.step,
+      snap.baselineProfile
+    );
+    if (!meaningful && !draftMetaRef.current) {
+      return;
+    }
+
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+    }
+
+    setAutosaveState((prev) => ({
+      status: 'saving',
+      lastSavedAtMs: prev.lastSavedAtMs,
+    }));
+
+    debounceTimerRef.current = setTimeout(() => {
+      void flushAutosaveNow();
+    }, 350);
+
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, [
+    authReady,
+    activeOwnerScope,
+    createdEnrollment,
+    wizardOpen,
+    step,
+    studentName,
+    studentBirthDate,
+    studentCpf,
+    selectedGradeId,
+    guardianName,
+    guardianRelationship,
+    guardianNationality,
+    guardianCivilStatus,
+    guardianProfession,
+    guardianCpf,
+    guardianRg,
+    guardianEmail,
+    guardianAddress,
+    guardianNeighborhood,
+    guardianCityState,
+    guardianCep,
+    guardianPhoneFather,
+    guardianPhoneMother,
+    altContact1Name,
+    altContact1Phone,
+    altContact2Name,
+    altContact2Phone,
+    dueDay,
+    bookOption,
+    bookInstallmentsCount,
+    imageAuth,
+    medicalNotes,
+    emergencyContact,
+    docFiles,
+    contractReadConfirmed,
+    formalizationDeclaration,
+    lgpdConsent,
+    flushAutosaveNow,
+  ]);
+
+  // Gravação imediata ao ocultar navegador, fechar aba, atualizar página ou perder foco
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushAutosaveNow();
+      }
+    };
+    const handlePageHideOrUnload = () => {
+      void flushAutosaveNow();
+    };
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHideOrUnload);
+    window.addEventListener('beforeunload', handlePageHideOrUnload);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHideOrUnload);
+      window.removeEventListener('beforeunload', handlePageHideOrUnload);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [flushAutosaveNow]);
+
+  const handleDiscardRecoveredDraft = async () => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    await deleteEnrollmentDraft(activeDraftUid);
+    draftMetaRef.current = null;
+    setRecoveredDraftInfo(null);
+    setAutosaveState({ status: 'idle', lastSavedAtMs: null });
+    resetFormToDefaults(Boolean(activeDraftUid));
+    setWizardOpen(false);
+  };
 
   const runSearchByQuery = (rawQuery: string) => {
     const q = rawQuery.trim().toLowerCase();
@@ -197,7 +616,9 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
   const handleStartWizardForGrade = (gradeId: string) => {
     setSelectedGradeId(gradeId);
     setCreatedEnrollment(null);
-    setStep(1);
+    if (!draftMetaRef.current && !recoveredDraftInfo) {
+      setStep(1);
+    }
     setStepError(null);
     setWizardOpen(true);
     window.scrollTo({ top: 180, behavior: 'smooth' });
@@ -214,20 +635,37 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
       setStepError(validation.error || 'Arquivo inválido.');
       setDocFiles((prev) =>
         prev.map((item, idx) =>
-          idx === index ? { ...item, file: undefined, fileName: '', fileSizeKb: 0 } : item
+          idx === index
+            ? {
+                ...item,
+                file: undefined,
+                fileName: '',
+                fileSizeKb: 0,
+                uploadedItem: undefined,
+                needsReselection: false,
+                previousFileName: undefined,
+                previousFileSizeKb: undefined,
+              }
+            : item
         )
       );
       return;
     }
 
+    const displayFileName = validation.sanitizedDisplayName || file.name;
+    const sizeKb = Math.max(1, Math.round(file.size / 1024));
     setDocFiles((prev) =>
       prev.map((item, idx) =>
         idx === index
           ? {
               ...item,
               file,
-              fileName: validation.sanitizedDisplayName || file.name,
-              fileSizeKb: Math.max(1, Math.round(file.size / 1024)),
+              fileName: displayFileName,
+              fileSizeKb: sizeKb,
+              uploadedItem: undefined,
+              needsReselection: false,
+              previousFileName: displayFileName,
+              previousFileSizeKb: sizeKb,
             }
           : item
       )
@@ -291,7 +729,9 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
     }
 
     if (step === 4) {
-      const missingDoc = docFiles.some((d) => !d.file || !d.fileName.trim());
+      const missingDoc = docFiles.some(
+        (d) => !(d.file instanceof File) && !d.uploadedItem
+      );
       if (missingDoc) {
         setStepError('Anexe arquivos reais válidos (PDF, PNG, JPG ou WEBP até 5 MB) em todos os 3 documentos obrigatórios.');
         return false;
@@ -332,6 +772,7 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
     if (!validateCurrentStep()) return;
     setSubmitting(true);
     setStepError(null);
+    setStepDiagnostic(null);
 
     const guardianDetailsObj = {
       nationality: guardianNationality,
@@ -395,11 +836,16 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
 
     if (!res.ok || !res.enrollment) {
       setStepError(res.error || 'Falha ao enviar solicitação de matrícula.');
+      setStepDiagnostic(res.diagnostic || null);
       return;
     }
 
     setCreatedEnrollment(res.enrollment);
     setSearchedEnrollment(res.enrollment);
+    await deleteEnrollmentDraft(activeDraftUid);
+    draftMetaRef.current = null;
+    setRecoveredDraftInfo(null);
+    setAutosaveState({ status: 'idle', lastSavedAtMs: null });
   };
 
   const handleCopyProtocol = async (protocol: string) => {
@@ -445,17 +891,72 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
             onClick={() => {
               setSelectedGradeId((prev) => prev || grades[0]?.gradeId || '');
               setCreatedEnrollment(null);
-              setStep(1);
+              if (!draftMetaRef.current && !recoveredDraftInfo) {
+                setStep(1);
+              }
               setStepError(null);
               setWizardOpen(true);
             }}
             className="inline-flex items-center gap-2 px-5 py-3 bg-burgundy-900 text-white text-xs font-semibold rounded-xl hover:bg-burgundy-800 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-xs"
           >
-            <span>Iniciar Matrícula &amp; Contrato 2027</span>
+            <span>
+              {recoveredDraftInfo || draftMetaRef.current
+                ? 'Retomar Matrícula Iniciada'
+                : 'Iniciar Matrícula & Contrato 2027'}
+            </span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>
       </div>
+
+      {recoveredDraftInfo && !createdEnrollment && (
+        <div
+          role="status"
+          className="p-4 bg-[#faf5f2] border border-burgundy-200 rounded-2xl flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs text-stone-800 shadow-xs"
+        >
+          <div className="flex items-start gap-2.5">
+            <Clock className="w-4 h-4 text-burgundy-900 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="font-semibold text-stone-900">
+                Encontramos sua matrícula iniciada anteriormente. Seus dados foram recuperados automaticamente. Você pode continuar de onde parou.
+              </div>
+              <div className="text-[11px] text-stone-600">
+                Etapa salva: <strong>Passo {recoveredDraftInfo.currentStep} de 6</strong> · Último salvamento local em{' '}
+                {new Date(recoveredDraftInfo.updatedAtMs).toLocaleString('pt-BR', {
+                  dateStyle: 'short',
+                  timeStyle: 'short',
+                })}
+                {recoveredDraftInfo.isGuest
+                  ? ' · Rascunho local deste dispositivo (visitante sem login; será enviado ao Supabase somente após entrar na conta e formalizar o Passo 6).'
+                  : ' · Rascunho local vinculado à sua conta.'}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setStep(recoveredDraftInfo.currentStep);
+                setWizardOpen(true);
+                setRecoveredDraftInfo(null);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-burgundy-900 text-white font-semibold rounded-xl hover:bg-burgundy-800 transition-colors cursor-pointer"
+            >
+              <ArrowRight className="w-3.5 h-3.5" />
+              <span>Continuar matrícula</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDiscardRecoveredDraft()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-stone-300 text-stone-700 font-semibold rounded-xl hover:bg-red-50 hover:text-red-800 hover:border-red-300 transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Excluir rascunho e começar novamente</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {!firebaseUser && (
         <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-amber-950">
@@ -517,8 +1018,11 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
 
       {/* Enrollment Wizard Modal / Card */}
       {wizardOpen && (
-        <section className="bg-white border-2 border-burgundy-900/30 rounded-2xl p-6 sm:p-8 space-y-6 shadow-lg">
-          <div className="flex items-center justify-between border-b border-stone-200 pb-4">
+        <section
+          onBlurCapture={() => void flushAutosaveNow()}
+          className="bg-white border-2 border-burgundy-900/30 rounded-2xl p-6 sm:p-8 space-y-6 shadow-lg"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-stone-200 pb-4">
             <div>
               <div className="text-xs font-mono font-bold text-burgundy-900">
                 Processo de Matrícula e Contrato 2027 · Passo {step} de 6
@@ -532,19 +1036,76 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                 {step === 6 && 'Passo 6: Formalização Eletrônica & Conclusão'}
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={() => setWizardOpen(false)}
-              className="text-xs font-semibold text-stone-500 hover:text-stone-900 px-3 py-1.5 bg-stone-100 rounded-lg cursor-pointer"
-            >
-              Fechar
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {!createdEnrollment && (
+                <div aria-live="polite" className="text-[11px]">
+                  {autosaveState.status === 'saving' && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-stone-100 text-stone-700 font-medium">
+                      <RefreshCw className="w-3 h-3 animate-spin" />
+                      <span>Salvando...</span>
+                    </span>
+                  )}
+                  {autosaveState.status === 'saved' && autosaveState.lastSavedAtMs && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 font-medium">
+                      <Check className="w-3 h-3 text-emerald-700" />
+                      <span>
+                        Salvo automaticamente às{' '}
+                        {new Date(autosaveState.lastSavedAtMs).toLocaleTimeString('pt-BR', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                        })}
+                      </span>
+                      {!isOnline && (
+                        <span className="inline-flex items-center gap-1 text-amber-800 ml-1">
+                          <WifiOff className="w-3 h-3" />
+                          <span>(offline)</span>
+                        </span>
+                      )}
+                    </span>
+                  )}
+                  {autosaveState.status === 'error' && (
+                    <button
+                      type="button"
+                      onClick={() => void flushAutosaveNow()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-50 border border-red-200 text-red-900 font-medium cursor-pointer hover:bg-red-100"
+                    >
+                      <AlertCircle className="w-3 h-3 text-red-700" />
+                      <span>{autosaveState.errorMessage || 'Erro ao salvar. Tente novamente.'}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  void flushAutosaveNow();
+                  setWizardOpen(false);
+                }}
+                className="text-xs font-semibold text-stone-500 hover:text-stone-900 px-3 py-1.5 bg-stone-100 rounded-lg cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
           </div>
 
           {stepError && (
-            <div role="alert" className="p-4 bg-red-50 border border-red-200 rounded-xl text-xs font-medium text-red-950 flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-red-700 shrink-0" />
-              <span>{stepError}</span>
+            <div role="alert" className="p-4 bg-red-50 border border-red-200 rounded-xl text-xs font-medium text-red-950 space-y-2">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-red-700 shrink-0" />
+                <span>{stepError}</span>
+              </div>
+              {stepDiagnostic && (
+                <details className="pt-1 border-t border-red-200/70 text-[11px] text-red-900">
+                  <summary className="cursor-pointer font-semibold select-none">
+                    Diagnóstico técnico do envio (sem dados pessoais)
+                  </summary>
+                  <p className="mt-1 font-mono break-all bg-white/70 p-2 rounded border border-red-200">
+                    {stepDiagnostic}
+                  </p>
+                </details>
+              )}
             </div>
           )}
 
@@ -965,24 +1526,74 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                         key={idx}
                         className="p-4 bg-white border border-stone-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                       >
-                        <div>
+                        <div className="space-y-0.5">
                           <div className="font-bold text-stone-900">{doc.docType}</div>
-                          <div className="text-stone-500 text-[11px] font-mono">
-                            {doc.fileName
-                              ? `Arquivo validado: ${doc.fileName} (${doc.fileSizeKb} KB)`
-                              : 'Nenhum arquivo anexado ainda (PDF, PNG, JPG ou WEBP · máx. 5 MB)'}
-                          </div>
+                          {doc.uploadedItem ? (
+                            <div className="text-emerald-800 text-[11px] font-mono">
+                              ✓ Enviado ao Supabase Storage: {doc.fileName} ({doc.fileSizeKb} KB)
+                            </div>
+                          ) : doc.file instanceof File && doc.fileName ? (
+                            <div className="text-emerald-800 text-[11px] font-mono">
+                              Arquivo validado localmente: {doc.fileName} ({doc.fileSizeKb} KB)
+                            </div>
+                          ) : doc.needsReselection && doc.previousFileName ? (
+                            <div className="text-amber-800 text-[11px] font-medium">
+                              Arquivo selecionado anteriormente ({doc.previousFileName}) — não enviado ao Supabase ainda. Por segurança do navegador, selecione o arquivo novamente para concluir o envio.
+                            </div>
+                          ) : (
+                            <div className="text-stone-500 text-[11px] font-mono">
+                              Nenhum arquivo anexado ainda (PDF, PNG, JPG ou WEBP · máx. 5 MB)
+                            </div>
+                          )}
                         </div>
-                        <label className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-stone-100 hover:bg-stone-200 text-stone-800 font-semibold rounded-lg cursor-pointer shrink-0">
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>{doc.fileName ? 'Substituir Arquivo' : 'Anexar Arquivo'}</span>
-                          <input
-                            type="file"
-                            accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp"
-                            onChange={(e) => handleFileChange(idx, e)}
-                            className="hidden"
-                          />
-                        </label>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {doc.uploadedItem && (
+                            <button
+                              type="button"
+                              disabled={docActionBusy === doc.uploadedItem.storagePath}
+                              onClick={async () => {
+                                if (!doc.uploadedItem) return;
+                                setDocActionBusy(doc.uploadedItem.storagePath);
+                                const parts = doc.uploadedItem.storagePath.split('/');
+                                const draftEnrId = parts[1] || 'enr-draft';
+                                const res = await getEnrollmentDocumentSignedUrl({
+                                  enrollmentId: draftEnrId,
+                                  storagePath: doc.uploadedItem.storagePath,
+                                  action: 'view',
+                                  displayFileName: doc.fileName,
+                                });
+                                setDocActionBusy(null);
+                                if (!res.ok || !res.signedUrl) {
+                                  setStepError(res.error || 'Não foi possível visualizar o documento.');
+                                  return;
+                                }
+                                setPreviewDoc({
+                                  title: doc.docType,
+                                  fileName: doc.fileName,
+                                  mimeType: doc.uploadedItem.mimeType,
+                                  signedUrl: res.signedUrl,
+                                  expiresInSeconds: res.expiresInSeconds,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 font-semibold rounded-lg cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Visualizar</span>
+                            </button>
+                          )}
+                          <label className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-stone-100 hover:bg-stone-200 text-stone-800 font-semibold rounded-lg cursor-pointer shrink-0">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>
+                              {doc.fileName || doc.uploadedItem ? 'Substituir Arquivo' : 'Anexar Arquivo'}
+                            </span>
+                            <input
+                              type="file"
+                              accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp"
+                              onChange={(e) => handleFileChange(idx, e)}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
                       </div>
                     ))}
                   </div>

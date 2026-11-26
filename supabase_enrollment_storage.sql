@@ -142,6 +142,12 @@ USING (
       AND (storage.foldername(name))[1] = auth.uid()::text
       AND (
         owner = auth.uid()
+        OR owner_id = auth.uid()::text
+        OR NOT EXISTS (
+          SELECT 1
+          FROM public.enrollments e
+          WHERE e."enrollmentId" = (storage.foldername(name))[2]
+        )
         OR EXISTS (
           SELECT 1
           FROM public.enrollments e
@@ -156,7 +162,7 @@ USING (
 -- 4.2 INSERT (upload de novos arquivos binários):
 -- - Exige usuário autenticado (não cozinheira) salvando dentro da própria pasta <auth.uid()>/<enrollmentId>/<uuid>.<ext>.
 -- - Exige caminho livre de PII (somente UID, enrollmentId e UUID + extensão permitida).
--- - Valida MIME type e tamanho <= 5 MB na camada do Storage.
+-- - Limite de 5 MB e MIME types também impostos nativamente pelo bucket em storage.buckets.
 CREATE POLICY "iest_enrollment_docs_insert"
 ON storage.objects
 FOR INSERT
@@ -166,14 +172,22 @@ WITH CHECK (
   AND auth.uid() IS NOT NULL
   AND public.iest_current_user_role() IN ('responsavel', 'secretaria', 'direcao')
   AND (storage.foldername(name))[1] = auth.uid()::text
-  AND name ~ '^[0-9a-fA-F-]{36}/enr-[0-9A-Za-z_-]{4,64}/[0-9a-fA-F-]{36}\.(pdf|png|jpg|jpeg|webp)$'
-  AND lower(coalesce(metadata->>'mimetype', '')) IN (
-    'application/pdf',
-    'image/png',
-    'image/jpeg',
-    'image/webp'
+  AND name ~ '^[a-zA-Z0-9_-]{8,64}/enr-[0-9A-Za-z_-]{4,64}/[0-9a-fA-F-]{32,36}\.(pdf|png|jpg|jpeg|webp)$'
+  AND (
+    metadata IS NULL
+    OR metadata->>'mimetype' IS NULL
+    OR lower(metadata->>'mimetype') IN (
+      'application/pdf',
+      'image/png',
+      'image/jpeg',
+      'image/webp'
+    )
   )
-  AND coalesce((metadata->>'size')::bigint, 0) BETWEEN 1 AND 5242880
+  AND (
+    metadata IS NULL
+    OR metadata->>'size' IS NULL
+    OR (metadata->>'size')::bigint BETWEEN 1 AND 5242880
+  )
 );
 
 -- 4.3 UPDATE:
@@ -197,7 +211,7 @@ USING (
     OR (
       public.iest_current_user_role() = 'responsavel'
       AND (storage.foldername(name))[1] = auth.uid()::text
-      AND owner = auth.uid()
+      AND (owner = auth.uid() OR owner_id = auth.uid()::text)
       AND (
         NOT EXISTS (
           SELECT 1

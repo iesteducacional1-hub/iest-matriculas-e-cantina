@@ -303,6 +303,115 @@ export function assertStoragePathNoPii(
   return true;
 }
 
+export const STORAGE_POLICY_PATH_REGEX =
+  /^[a-zA-Z0-9_-]{8,64}\/enr-[0-9A-Za-z_-]{4,64}\/[0-9a-fA-F-]{32,36}\.(pdf|png|jpg|jpeg|webp)$/;
+
+export interface StoragePathDiagnosticResult {
+  valid: boolean;
+  firstFolder: string;
+  enrollmentFolder: string;
+  fileSegment: string;
+  matchesAuthUid: boolean;
+  matchesPolicyRegex: boolean;
+  maskedPath: string;
+  reason?: string;
+}
+
+export interface StorageUploadDiagnostic {
+  bucket: string;
+  authenticatedUserId: string;
+  firstFolder: string;
+  maskedPath: string;
+  pathValidation: StoragePathDiagnosticResult;
+  sessionValidation: {
+    hasSession: boolean;
+    sessionUserId: string | null;
+    getUserMatchesSession: boolean;
+    serverJwtMatchesSession: boolean;
+    tokenRefreshed: boolean;
+  };
+  errorDetails?: {
+    message?: string;
+    status?: number;
+    statusCode?: string;
+    error?: string;
+  };
+}
+
+export function maskStoragePathForDiagnostic(storagePath: string): string {
+  const normalized = normalizeEnrollmentStoragePath(storagePath);
+  const parts = normalized.split('/');
+  if (parts.length !== 3) {
+    return normalized.length > 16
+      ? `${normalized.slice(0, 6)}***${normalized.slice(-4)}`
+      : '***';
+  }
+  const [uidPart, enrPart, filePart] = parts;
+  const maskedUid =
+    uidPart.length > 10 ? `${uidPart.slice(0, 6)}***${uidPart.slice(-4)}` : `${uidPart.slice(0, 3)}***`;
+  const dotIdx = filePart.lastIndexOf('.');
+  const base = dotIdx >= 0 ? filePart.slice(0, dotIdx) : filePart;
+  const ext = dotIdx >= 0 ? filePart.slice(dotIdx) : '';
+  const maskedFile = base.length > 8 ? `${base.slice(0, 8)}***${ext}` : `***${ext}`;
+  return `${maskedUid}/${enrPart}/${maskedFile}`;
+}
+
+export function validateStoragePathMatchesRlsPolicy(
+  storageKey: string,
+  expectedAuthUid: string
+): StoragePathDiagnosticResult {
+  const normalized = normalizeEnrollmentStoragePath(storageKey);
+  const parts = normalized.split('/');
+  const firstFolder = parts[0] || '';
+  const enrollmentFolder = parts[1] || '';
+  const fileSegment = parts[2] || '';
+  const cleanExpectedUid = (expectedAuthUid || '').trim();
+  const matchesAuthUid = Boolean(cleanExpectedUid) && firstFolder === cleanExpectedUid;
+  const matchesPolicyRegex = STORAGE_POLICY_PATH_REGEX.test(normalized);
+  const maskedPath = maskStoragePathForDiagnostic(normalized);
+
+  let reason: string | undefined;
+  if (!matchesAuthUid) {
+    reason = 'A primeira pasta do storageKey não corresponde ao UID autenticado (auth.uid()).';
+  } else if (!matchesPolicyRegex) {
+    reason = 'O caminho completo não atende à expressão regular exigida pela política RLS.';
+  }
+
+  return {
+    valid: matchesAuthUid && matchesPolicyRegex,
+    firstFolder,
+    enrollmentFolder,
+    fileSegment,
+    matchesAuthUid,
+    matchesPolicyRegex,
+    maskedPath,
+    reason,
+  };
+}
+
+export function formatStorageDiagnosticSummary(diag: StorageUploadDiagnostic): string {
+  const errParts = [
+    diag.errorDetails?.message ? `msg="${diag.errorDetails.message}"` : null,
+    typeof diag.errorDetails?.status === 'number' ? `status=${diag.errorDetails.status}` : null,
+    diag.errorDetails?.statusCode ? `statusCode=${diag.errorDetails.statusCode}` : null,
+    diag.errorDetails?.error ? `error=${diag.errorDetails.error}` : null,
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  return [
+    `bucket=${diag.bucket}`,
+    `authUid=${diag.authenticatedUserId}`,
+    `firstFolder=${diag.firstFolder || '(vazio)'}`,
+    `maskedPath=${diag.maskedPath}`,
+    `pathValid=${diag.pathValidation.valid} (uidMatch=${diag.pathValidation.matchesAuthUid}, regexMatch=${diag.pathValidation.matchesPolicyRegex})`,
+    `sessionValid=${diag.sessionValidation.hasSession && diag.sessionValidation.getUserMatchesSession && diag.sessionValidation.serverJwtMatchesSession} (getUserMatch=${diag.sessionValidation.getUserMatchesSession}, serverJwtMatch=${diag.sessionValidation.serverJwtMatchesSession}, refreshed=${diag.sessionValidation.tokenRefreshed})`,
+    errParts ? `storageErr=[${errParts}]` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 export function normalizeEnrollmentStoragePath(storagePath: string): string {
   return (storagePath || '')
     .trim()
