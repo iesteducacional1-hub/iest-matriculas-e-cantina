@@ -143,7 +143,23 @@ function withAtomicStockLock<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
-export async function refreshAuthoritativeCatalogFromSupabase(): Promise<boolean> {
+let lastCatalogSyncAtMs = 0;
+
+export async function refreshAuthoritativeCatalogFromSupabase(options?: {
+  force?: boolean;
+  maxAgeMs?: number;
+}): Promise<boolean> {
+  const force = options?.force !== false;
+  const maxAgeMs = options?.maxAgeMs ?? 30_000;
+  if (
+    !force &&
+    lastCatalogSyncAtMs > 0 &&
+    serverInventory.size > 0 &&
+    Date.now() - lastCatalogSyncAtMs < maxAgeMs
+  ) {
+    return true;
+  }
+
   const baseUrl = getNormalizedSupabaseBaseUrl();
   const anonKey = getSupabasePublicKey();
   if (!baseUrl || !anonKey || baseUrl.includes('placeholder')) {
@@ -185,6 +201,7 @@ export async function refreshAuthoritativeCatalogFromSupabase(): Promise<boolean
         paused: Boolean(row.paused),
       });
     }
+    lastCatalogSyncAtMs = Date.now();
     return true;
   } catch {
     return false;
@@ -481,11 +498,12 @@ export function createApiApp(): express.Express {
       return res.status(400).json({ error: 'Lista de produtos inválida.' });
     }
 
+    if (!auth) {
+      return res.json({ synced: serverInventory.size, authorizedStaff: false });
+    }
+
     await withAtomicStockLock(async () => {
-      await refreshAuthoritativeCatalogFromSupabase();
-      if (!auth) {
-        return;
-      }
+      await refreshAuthoritativeCatalogFromSupabase({ force: false, maxAgeMs: 30_000 });
 
       for (const p of products) {
         if (
@@ -571,7 +589,7 @@ export function createApiApp(): express.Express {
       }
 
       const result = await withAtomicStockLock(async () => {
-        const dbSynced = await refreshAuthoritativeCatalogFromSupabase();
+        const dbSynced = await refreshAuthoritativeCatalogFromSupabase({ force: true });
 
         if (!dbSynced && Array.isArray(catalogSnapshot)) {
           for (const p of catalogSnapshot) {

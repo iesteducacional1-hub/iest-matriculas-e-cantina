@@ -27,6 +27,7 @@ import {
   UserRole,
 } from '../utils/iestRules';
 import { canActorAccessDocument } from '../utils/enrollmentStorage';
+import { parseEnrollmentStudentOrigin } from '../utils/enrollmentDraftStorage';
 import { OrderLineItem, UploadedDocumentItem, EnrollmentHistoryEntry } from '../types/iest';
 import { DocumentPreviewModal } from './DocumentPreviewModal';
 
@@ -1204,6 +1205,10 @@ export const ManagementWorkspacesView: React.FC = () => {
                   </div>
                   <div className="p-3.5 bg-[#faf8f6] border border-stone-200 rounded-xl space-y-1">
                     <div className="font-bold text-stone-900">Saúde, Emergência &amp; LGPD</div>
+                    <div>
+                      Vínculo com o IEST:{' '}
+                      <strong>{parseEnrollmentStudentOrigin(selectedEnrollment).label}</strong>
+                    </div>
                     <div>Emergência: {selectedEnrollment.emergencyContact}</div>
                     <div>Observações Médicas: {selectedEnrollment.medicalNotes}</div>
                     <div className="text-emerald-800 font-semibold">
@@ -1234,11 +1239,20 @@ export const ManagementWorkspacesView: React.FC = () => {
                     )}
                   </div>
                   <div className="space-y-2">
-                    {(
-                      JSON.parse(
+                    {(() => {
+                      const docs = JSON.parse(
                         selectedEnrollment.documentsSummary || '[]'
-                      ) as UploadedDocumentItem[]
-                    ).map((docItem, idx) => {
+                      ) as UploadedDocumentItem[];
+                      if (docs.length === 0) {
+                        return (
+                          <div className="text-xs text-stone-600 italic">
+                            {parseEnrollmentStudentOrigin(selectedEnrollment).isReturningStudent
+                              ? 'Nenhum documento anexado (aluno antigo ou atual — conferência pela secretaria escolar).'
+                              : 'Nenhum documento anexado.'}
+                          </div>
+                        );
+                      }
+                      return docs.map((docItem, idx) => {
                       const canDeleteDoc = canActorAccessDocument({
                         actorUid: firebaseUser?.id,
                         actorRole: activeRole,
@@ -1347,7 +1361,8 @@ export const ManagementWorkspacesView: React.FC = () => {
                           </div>
                         </div>
                       );
-                    })}
+                    });
+                    })()}
                   </div>
                 </div>
 

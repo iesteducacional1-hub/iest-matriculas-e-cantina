@@ -38,6 +38,7 @@ import { validateEnrollmentFileInBrowser } from '../utils/enrollmentStorage';
 import {
   WizardDocFileState,
   EnrollmentDraftFormData,
+  StudentEnrollmentOrigin,
   createEmptyDocSlots,
   getEnrollmentDraftOwnerScope,
   sanitizeDocSlotsForDraftPersistence,
@@ -46,6 +47,8 @@ import {
   loadEnrollmentDraft,
   saveEnrollmentDraft,
   deleteEnrollmentDraft,
+  validateStudentOriginSelection,
+  parseEnrollmentStudentOrigin,
 } from '../utils/enrollmentDraftStorage';
 import {
   EnrollmentRequestDoc,
@@ -104,6 +107,7 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
   const [studentBirthDate, setStudentBirthDate] = useState('');
   const [studentCpf, setStudentCpf] = useState('');
   const [selectedGradeId, setSelectedGradeId] = useState(grades[0]?.gradeId || '');
+  const [studentOrigin, setStudentOrigin] = useState<StudentEnrollmentOrigin | ''>('');
 
   // Etapa 2: Dados do Responsável Legal e Financeiro (conforme Contrato Oficial 2027)
   const [guardianName, setGuardianName] = useState(currentUser.name || '');
@@ -193,6 +197,7 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
       setStudentBirthDate('');
       setStudentCpf('');
       setSelectedGradeId(grades[0]?.gradeId || '');
+      setStudentOrigin('');
       setGuardianName(preserveAuthProfile ? currentUser.name || '' : '');
       setGuardianRelationship('Mãe');
       setGuardianNationality('');
@@ -252,6 +257,7 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
       studentBirthDate,
       studentCpf,
       selectedGradeId,
+      studentOrigin,
       guardianName,
       guardianRelationship,
       guardianNationality,
@@ -403,6 +409,7 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
         if (f.selectedGradeId) {
           setSelectedGradeId(f.selectedGradeId);
         }
+        setStudentOrigin(f.studentOrigin || '');
         setGuardianName(f.guardianName);
         setGuardianRelationship(f.guardianRelationship);
         setGuardianNationality(f.guardianNationality);
@@ -509,6 +516,7 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
     studentBirthDate,
     studentCpf,
     selectedGradeId,
+    studentOrigin,
     guardianName,
     guardianRelationship,
     guardianNationality,
@@ -672,6 +680,26 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
     );
   };
 
+  const handleClearFileSlot = (index: number) => {
+    setStepError(null);
+    setDocFiles((prev) =>
+      prev.map((item, idx) =>
+        idx === index
+          ? {
+              ...item,
+              file: undefined,
+              fileName: '',
+              fileSizeKb: 0,
+              uploadedItem: undefined,
+              needsReselection: false,
+              previousFileName: undefined,
+              previousFileSizeKb: undefined,
+            }
+          : item
+      )
+    );
+  };
+
   const validateCurrentStep = (): boolean => {
     setStepError(null);
     if (step === 1) {
@@ -685,6 +713,12 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
       }
       if (!selectedGrade || !selectedGrade.enrollmentPeriodOpen) {
         setStepError('Selecione uma série/turma com período de matrículas aberto.');
+        return false;
+      }
+      if (!validateStudentOriginSelection(studentOrigin)) {
+        setStepError(
+          'Informe se o estudante já é ou já foi aluno do Instituto Educacional Santa Teresa (IEST).'
+        );
         return false;
       }
       return true;
@@ -729,6 +763,9 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
     }
 
     if (step === 4) {
+      if (studentOrigin === 'returning') {
+        return true;
+      }
       const missingDoc = docFiles.some(
         (d) => !(d.file instanceof File) && !d.uploadedItem
       );
@@ -770,6 +807,23 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
 
   const handleFinalSubmit = async () => {
     if (!validateCurrentStep()) return;
+    if (!validateStudentOriginSelection(studentOrigin)) {
+      setStep(1);
+      setStepError(
+        'Selecione no Passo 1 se o estudante já é ou já foi aluno do IEST antes de concluir a matrícula.'
+      );
+      return;
+    }
+    if (
+      studentOrigin === 'new' &&
+      docFiles.some((d) => !(d.file instanceof File) && !d.uploadedItem)
+    ) {
+      setStep(4);
+      setStepError(
+        'Para alunos novos, todos os 3 documentos obrigatórios devem estar anexados antes de concluir.'
+      );
+      return;
+    }
     setSubmitting(true);
     setStepError(null);
     setStepDiagnostic(null);
@@ -795,6 +849,8 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
       dueDay,
       bookOption,
       bookInstallmentsCount,
+      studentOrigin,
+      isReturningStudent: studentOrigin === 'returning',
     };
 
     const evidenceSummaryObj = {
@@ -803,6 +859,8 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
       declarationAccepted: formalizationDeclaration,
       contractVersion: OFFICIAL_CONTRACT_2027_VERSION,
       contractHash: OFFICIAL_CONTRACT_2027_HASH,
+      studentOrigin,
+      isReturningStudent: studentOrigin === 'returning',
     };
 
     const resolvedEmergencyContact = altContact1Name.trim()
@@ -831,6 +889,7 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
       contractChoices: JSON.stringify(contractChoicesObj),
       imageAuthorization: imageAuth === 'pendente' ? 'autorizado' : imageAuth,
       evidenceSummary: JSON.stringify(evidenceSummaryObj),
+      studentOrigin,
     });
     setSubmitting(false);
 
@@ -1031,7 +1090,10 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                 {step === 1 && 'Passo 1: Identificação do(a) Estudante'}
                 {step === 2 && 'Passo 2: Dados do Responsável Legal e Financeiro'}
                 {step === 3 && 'Passo 3: Escolhas Contratuais, Vencimento & Livros'}
-                {step === 4 && 'Passo 4: Envio de Documentos Obrigatórios'}
+                {step === 4 &&
+                  (studentOrigin === 'returning'
+                    ? 'Passo 4: Documentos (Opcional para Aluno Antigo ou Atual)'
+                    : 'Passo 4: Envio de Documentos Obrigatórios')}
                 {step === 5 && 'Passo 5: Leitura do Contrato Oficial de 2027 (15 Páginas)'}
                 {step === 6 && 'Passo 6: Formalização Eletrônica & Conclusão'}
               </h2>
@@ -1133,6 +1195,9 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                 <div className="text-stone-600">
                   Turma: <strong>{createdEnrollment.gradeName} ({createdEnrollment.shift})</strong>
                 </div>
+                <div className="text-stone-600">
+                  Vínculo: <strong>{parseEnrollmentStudentOrigin(createdEnrollment).label}</strong>
+                </div>
                 <div className="text-emerald-800 font-semibold pt-1">
                   ✓ Contrato Oficial 2027 Vinculado (Versão: {OFFICIAL_CONTRACT_2027_VERSION})
                 </div>
@@ -1225,6 +1290,69 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                         )}
                       </select>
                     </div>
+
+                    <fieldset className="sm:col-span-2 p-4 bg-[#faf8f6] border border-stone-200 rounded-xl space-y-2.5">
+                      <legend className="font-semibold text-stone-800 px-1">
+                        O estudante já é ou já foi aluno do Instituto Educacional Santa Teresa (IEST)? *
+                      </legend>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <label
+                          className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors ${
+                            studentOrigin === 'returning'
+                              ? 'bg-burgundy-50 border-burgundy-900 text-burgundy-950'
+                              : 'bg-white border-stone-300 text-stone-700 hover:bg-stone-50'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="studentOrigin"
+                            value="returning"
+                            checked={studentOrigin === 'returning'}
+                            onChange={() => {
+                              setStudentOrigin('returning');
+                              setStepError(null);
+                            }}
+                            className="mt-0.5 text-burgundy-900"
+                          />
+                          <div>
+                            <div className="font-bold text-stone-900">
+                              SIM, JÁ SOU ALUNO ANTIGO OU ATUAL.
+                            </div>
+                            <div className="text-[11px] text-stone-600 mt-0.5">
+                              O envio de documentos no Passo 4 será opcional.
+                            </div>
+                          </div>
+                        </label>
+
+                        <label
+                          className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors ${
+                            studentOrigin === 'new'
+                              ? 'bg-burgundy-50 border-burgundy-900 text-burgundy-950'
+                              : 'bg-white border-stone-300 text-stone-700 hover:bg-stone-50'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="studentOrigin"
+                            value="new"
+                            checked={studentOrigin === 'new'}
+                            onChange={() => {
+                              setStudentOrigin('new');
+                              setStepError(null);
+                            }}
+                            className="mt-0.5 text-burgundy-900"
+                          />
+                          <div>
+                            <div className="font-bold text-stone-900">
+                              NÃO, SOU UM ALUNO NOVO.
+                            </div>
+                            <div className="text-[11px] text-stone-600 mt-0.5">
+                              Será obrigatório anexar os documentos no Passo 4.
+                            </div>
+                          </div>
+                        </label>
+                      </div>
+                    </fieldset>
                   </div>
                 </div>
               )}
@@ -1513,12 +1641,23 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                 </div>
               )}
 
-              {/* STEP 4: ENVIO DE DOCUMENTOS OBRIGATÓRIOS */}
+              {/* STEP 4: ENVIO DE DOCUMENTOS */}
               {step === 4 && (
                 <div className="space-y-4 text-xs">
-                  <div className="p-3 bg-[#faf8f6] border border-stone-200 rounded-xl">
-                    Anexe os documentos necessários para conferência da secretaria escolar.
-                  </div>
+                  {studentOrigin === 'returning' ? (
+                    <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-950 space-y-1">
+                      <div className="font-bold">
+                        Documentos opcionais para aluno antigo ou atual do IEST
+                      </div>
+                      <p className="text-emerald-900">
+                        Como foi informado que o estudante já é ou já foi aluno do IEST, não é necessário anexar os documentos novamente. Caso queira enviar algum arquivo atualizado, utilize os botões abaixo, ou clique diretamente em <strong>Continuar para o Passo 5</strong>.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="p-3 bg-[#faf8f6] border border-stone-200 rounded-xl">
+                      Anexe todos os 3 documentos obrigatórios abaixo para conferência da secretaria escolar (PDF, PNG, JPG ou WEBP · máx. 5 MB).
+                    </div>
+                  )}
 
                   <div className="space-y-3">
                     {docFiles.map((doc, idx) => (
@@ -1527,7 +1666,14 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                         className="p-4 bg-white border border-stone-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                       >
                         <div className="space-y-0.5">
-                          <div className="font-bold text-stone-900">{doc.docType}</div>
+                          <div className="font-bold text-stone-900">
+                            {doc.docType}{' '}
+                            {studentOrigin === 'returning' && (
+                              <span className="text-[11px] font-normal text-stone-500">
+                                (Opcional)
+                              </span>
+                            )}
+                          </div>
                           {doc.uploadedItem ? (
                             <div className="text-emerald-800 text-[11px] font-mono">
                               ✓ Enviado ao Supabase Storage: {doc.fileName} ({doc.fileSizeKb} KB)
@@ -1542,7 +1688,9 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                             </div>
                           ) : (
                             <div className="text-stone-500 text-[11px] font-mono">
-                              Nenhum arquivo anexado ainda (PDF, PNG, JPG ou WEBP · máx. 5 MB)
+                              {studentOrigin === 'returning'
+                                ? 'Opcional — nenhum arquivo anexado (PDF, PNG, JPG ou WEBP · máx. 5 MB)'
+                                : 'Nenhum arquivo anexado ainda (PDF, PNG, JPG ou WEBP · máx. 5 MB)'}
                             </div>
                           )}
                         </div>
@@ -1579,6 +1727,16 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                             >
                               <Eye className="w-3.5 h-3.5" />
                               <span>Visualizar</span>
+                            </button>
+                          )}
+                          {(doc.file instanceof File || doc.uploadedItem || doc.previousFileName) && (
+                            <button
+                              type="button"
+                              onClick={() => handleClearFileSlot(idx)}
+                              className="inline-flex items-center gap-1 px-2.5 py-2 bg-white hover:bg-red-50 text-stone-600 hover:text-red-800 border border-stone-300 hover:border-red-300 font-semibold rounded-lg cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Remover</span>
                             </button>
                           )}
                           <label className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-stone-100 hover:bg-stone-200 text-stone-800 font-semibold rounded-lg cursor-pointer shrink-0">
@@ -1681,6 +1839,24 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                       <div className="font-bold text-stone-900">Resumo das Escolhas Contratuais:</div>
                       <div>Responsável: <strong>{guardianName}</strong> (CPF: {guardianCpf})</div>
                       <div>Estudante: <strong>{studentName}</strong> — Turma: <strong>{selectedGrade?.name}</strong></div>
+                      <div>
+                        Vínculo com o IEST:{' '}
+                        <strong>
+                          {studentOrigin === 'returning'
+                            ? 'Aluno antigo ou atual (documentos opcionais)'
+                            : 'Aluno novo (documentação obrigatória)'}
+                        </strong>
+                      </div>
+                      <div>
+                        Documentos Anexados:{' '}
+                        <strong>
+                          {docFiles.filter((d) => d.file instanceof File || Boolean(d.uploadedItem)).length} de {docFiles.length}
+                          {studentOrigin === 'returning' &&
+                          docFiles.filter((d) => d.file instanceof File || Boolean(d.uploadedItem)).length === 0
+                            ? ' (dispensa de reenvio para aluno antigo/atual)'
+                            : ''}
+                        </strong>
+                      </div>
                       <div>Vencimento das Parcelas: <strong>Dia {dueDay} de cada mês</strong></div>
                       <div>Opção de Livros: <strong>{bookOption === 'vista' ? `À vista (R$ ${bookPricing.cashPrice.toFixed(2)})` : bookOption === 'parcelado' ? `Parcelado (R$ ${bookPricing.termPrice.toFixed(2)})` : 'Fornecedor Externo'}</strong></div>
                       <div>Uso de Imagem: <strong className={imageAuth === 'autorizado' ? 'text-emerald-700' : 'text-stone-700'}>{imageAuth === 'autorizado' ? 'Autorizado' : 'Não Autorizado'}</strong></div>
@@ -1747,7 +1923,9 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                       <ClipboardCheck className="w-4 h-4" />
                       <span>
                         {submitting
-                          ? 'Validando e enviando documentos...'
+                          ? docFiles.some((d) => d.file instanceof File || Boolean(d.uploadedItem))
+                            ? 'Validando e enviando documentos...'
+                            : 'Validando e enviando matrícula...'
                           : 'Confirmar Formalização & Enviar Matrícula'}
                       </span>
                     </button>
@@ -1851,6 +2029,10 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
                 <div>
                   {searchedEnrollment.guardianEmail} · {searchedEnrollment.guardianPhone}
                 </div>
+                <div className="text-stone-600">
+                  Vínculo com o IEST:{' '}
+                  <strong>{parseEnrollmentStudentOrigin(searchedEnrollment).label}</strong>
+                </div>
                 <div className="text-emerald-800 font-bold pt-1">
                   ✓ Contrato 2027 Formalizado Eletronicamente (Hash SHA-256 verificado)
                 </div>
@@ -1876,7 +2058,16 @@ export const EnrollmentsView: React.FC<EnrollmentsViewProps> = ({ onNavigate }) 
               const docs: UploadedDocumentItem[] = JSON.parse(
                 searchedEnrollment.documentsSummary || '[]'
               );
-              if (docs.length === 0) return null;
+              if (docs.length === 0) {
+                if (parseEnrollmentStudentOrigin(searchedEnrollment).isReturningStudent) {
+                  return (
+                    <div className="bg-[#faf8f6] border border-stone-200 rounded-xl p-3.5 text-xs text-stone-700">
+                      Matrícula de aluno antigo ou atual formalizada sem necessidade de novo envio documental.
+                    </div>
+                  );
+                }
+                return null;
+              }
               return (
                 <div className="bg-[#faf8f6] border border-stone-200 rounded-xl p-3.5 space-y-2 text-xs">
                   <div className="font-semibold text-stone-900">

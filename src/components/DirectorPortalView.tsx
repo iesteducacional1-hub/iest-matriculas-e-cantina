@@ -33,6 +33,7 @@ import {
   getFriendlyPaymentMethodLabel,
 } from '../utils/iestRules';
 import { canActorAccessDocument } from '../utils/enrollmentStorage';
+import { parseEnrollmentStudentOrigin } from '../utils/enrollmentDraftStorage';
 import { UploadedDocumentItem, EnrollmentHistoryEntry } from '../types/iest';
 import { SupabaseAuthModal } from './SupabaseAuthModal';
 import { DocumentPreviewModal } from './DocumentPreviewModal';
@@ -52,6 +53,7 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
     currentUser,
     syncingData,
     refreshDataFromSupabase,
+    loadDocumentAuditLogs,
     enrollments,
     grades,
     orders,
@@ -87,6 +89,12 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
   const [directorTab, setDirectorTab] = useState<
     'matriculas' | 'vagas' | 'financeiro' | 'configuracoes' | 'seguranca'
   >('matriculas');
+
+  useEffect(() => {
+    if (firebaseUser && directorTab === 'matriculas') {
+      void loadDocumentAuditLogs();
+    }
+  }, [firebaseUser, directorTab, currentUser.role, loadDocumentAuditLogs]);
 
   // ================= SECRETARIAT / ENROLLMENT STATE =================
   const [secSearch, setSecSearch] = useState<string>('');
@@ -366,7 +374,7 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
         <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
           <button
             type="button"
-            onClick={() => refreshDataFromSupabase()}
+            onClick={() => void Promise.all([refreshDataFromSupabase(), loadDocumentAuditLogs(true)])}
             disabled={syncingData}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-stone-700 bg-stone-100 hover:bg-stone-200 rounded-lg transition-colors cursor-pointer"
           >
@@ -785,6 +793,10 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
                     <div className="p-4 bg-[#faf8f6] rounded-xl space-y-1.5 border border-stone-200">
                       <div className="font-bold text-stone-800">Ficha do Aluno</div>
                       <div>
+                        Vínculo com o IEST:{' '}
+                        <strong>{parseEnrollmentStudentOrigin(selectedEnrollment).label}</strong>
+                      </div>
+                      <div>
                         Data de Nascimento:{' '}
                         <strong>
                           {new Date(selectedEnrollment.studentBirthDate).toLocaleDateString('pt-BR')}
@@ -878,8 +890,10 @@ export const DirectorPortalView: React.FC<DirectorPortalViewProps> = ({
                         selectedEnrollment.documentsSummary || '[]'
                       );
                       return docs.length === 0 ? (
-                        <div className="text-xs text-stone-500 italic">
-                          Nenhum documento anexado.
+                        <div className="text-xs text-stone-600 italic">
+                          {parseEnrollmentStudentOrigin(selectedEnrollment).isReturningStudent
+                            ? 'Nenhum documento anexado (aluno antigo ou atual — conferência pela secretaria escolar).'
+                            : 'Nenhum documento anexado.'}
                         </div>
                       ) : (
                         <div className="space-y-2">

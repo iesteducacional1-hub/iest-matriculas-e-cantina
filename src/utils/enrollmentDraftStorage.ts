@@ -38,12 +38,15 @@ export interface WizardDocFileState {
   previousFileSizeKb?: number;
 }
 
+export type StudentEnrollmentOrigin = 'returning' | 'new';
+
 export interface EnrollmentDraftFormData {
   // Etapa 1: Identificação do estudante
   studentName: string;
   studentBirthDate: string;
   studentCpf: string;
   selectedGradeId: string;
+  studentOrigin: StudentEnrollmentOrigin | '';
 
   // Etapa 2: Dados do responsável legal e financeiro
   guardianName: string;
@@ -128,6 +131,7 @@ export function createEmptyEnrollmentDraftFormData(defaultGradeId = ''): Enrollm
     studentBirthDate: '',
     studentCpf: '',
     selectedGradeId: defaultGradeId,
+    studentOrigin: '',
     guardianName: '',
     guardianRelationship: 'Mãe',
     guardianNationality: '',
@@ -295,6 +299,113 @@ export function restoreDocSlotsFromDraft(
   });
 }
 
+export function validateStudentOriginSelection(
+  origin: unknown
+): origin is StudentEnrollmentOrigin {
+  return origin === 'returning' || origin === 'new';
+}
+
+export function filterFilesForEnrollmentSubmission<
+  T extends {
+    docType: string;
+    file?: File;
+    fileName: string;
+    fileSizeKb: number;
+    uploadedItem?: UploadedDocumentItem;
+  },
+>(params: {
+  studentOrigin?: StudentEnrollmentOrigin | '';
+  files?: T[] | null;
+  authUid?: string | null;
+}): { ok: true; filesToProcess: T[] } | { ok: false; error: string; filesToProcess: [] } {
+  const isReturning = params.studentOrigin === 'returning';
+  const rawFiles = Array.isArray(params.files) ? params.files : [];
+
+  const hasValidAttachedOrLinkedFile = (item: T): boolean => {
+    const hasBrowserFile =
+      typeof File !== 'undefined' ? item.file instanceof File : Boolean(item.file);
+    return hasBrowserFile || isValidUploadedDocumentLink(item.uploadedItem, params.authUid);
+  };
+
+  if (isReturning) {
+    // Aluno antigo ou atual: documentos opcionais; processa apenas o que foi voluntariamente anexado.
+    return {
+      ok: true,
+      filesToProcess: rawFiles.filter(hasValidAttachedOrLinkedFile),
+    };
+  }
+
+  // Aluno novo: exige todos os documentos obrigatórios anexados com arquivo real ou vínculo válido.
+  if (rawFiles.length === 0 || rawFiles.some((f) => !hasValidAttachedOrLinkedFile(f))) {
+    return {
+      ok: false,
+      error:
+        'Todos os documentos obrigatórios devem ser anexados com arquivos reais (PDF, PNG, JPG ou WEBP até 5 MB) antes de concluir a matrícula.',
+      filesToProcess: [],
+    };
+  }
+
+  return { ok: true, filesToProcess: rawFiles };
+}
+
+export function parseEnrollmentStudentOrigin(enrollment?: {
+  contractChoices?: string;
+  evidenceSummary?: string;
+  internalNotes?: string;
+} | null): {
+  origin: StudentEnrollmentOrigin | null;
+  isReturningStudent: boolean | null;
+  label: string;
+} {
+  if (!enrollment) {
+    return { origin: null, isReturningStudent: null, label: 'Não informado' };
+  }
+
+  const tryExtract = (raw?: string): StudentEnrollmentOrigin | null => {
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as {
+        studentOrigin?: unknown;
+        isReturningStudent?: unknown;
+      };
+      if (parsed.studentOrigin === 'returning' || parsed.isReturningStudent === true) {
+        return 'returning';
+      }
+      if (parsed.studentOrigin === 'new' || parsed.isReturningStudent === false) {
+        return 'new';
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+    return null;
+  };
+
+  const detected =
+    tryExtract(enrollment.contractChoices) ||
+    tryExtract(enrollment.evidenceSummary) ||
+    (enrollment.internalNotes?.toLowerCase().includes('aluno antigo') ? 'returning' : null);
+
+  if (detected === 'returning') {
+    return {
+      origin: 'returning',
+      isReturningStudent: true,
+      label: 'Aluno Antigo ou Atual (documentos opcionais)',
+    };
+  }
+  if (detected === 'new') {
+    return {
+      origin: 'new',
+      isReturningStudent: false,
+      label: 'Aluno Novo (documentação obrigatória)',
+    };
+  }
+  return {
+    origin: null,
+    isReturningStudent: null,
+    label: 'Não especificado',
+  };
+}
+
 export function computeCompletedSteps(
   formData: EnrollmentDraftFormData,
   currentStep: number
@@ -303,7 +414,8 @@ export function computeCompletedSteps(
   if (
     formData.studentName.trim().length >= 3 &&
     Boolean(formData.studentBirthDate) &&
-    Boolean(formData.selectedGradeId)
+    Boolean(formData.selectedGradeId) &&
+    validateStudentOriginSelection(formData.studentOrigin)
   ) {
     done.push(1);
   }
@@ -319,8 +431,12 @@ export function computeCompletedSteps(
     done.push(3);
   }
   if (
-    formData.documents.length > 0 &&
-    formData.documents.every((d) => d.uploadedToSupabase || Boolean(d.previousFileName))
+    formData.studentOrigin === 'returning'
+      ? currentStep > 4 ||
+        formData.contractReadConfirmed ||
+        formData.documents.some((d) => d.uploadedToSupabase || Boolean(d.previousFileName))
+      : formData.documents.length > 0 &&
+        formData.documents.every((d) => d.uploadedToSupabase || Boolean(d.previousFileName))
   ) {
     done.push(4);
   }
@@ -348,6 +464,7 @@ export function hasMeaningfulDraftData(
   if (formData.studentName.trim().length > 0) return true;
   if (formData.studentBirthDate.trim().length > 0) return true;
   if (formData.studentCpf.trim().length > 0) return true;
+  if (validateStudentOriginSelection(formData.studentOrigin)) return true;
   if (
     baselineProfile?.defaultGradeId &&
     formData.selectedGradeId &&
@@ -462,6 +579,9 @@ export function normalizeLoadedDraftRecord(
     studentBirthDate: String(rawForm.studentBirthDate || ''),
     studentCpf: String(rawForm.studentCpf || ''),
     selectedGradeId: String(rawForm.selectedGradeId || ''),
+    studentOrigin: validateStudentOriginSelection(rawForm.studentOrigin)
+      ? rawForm.studentOrigin
+      : '',
     guardianName: String(rawForm.guardianName || ''),
     guardianRelationship: allowedRel.has(String(rawForm.guardianRelationship))
       ? (rawForm.guardianRelationship as EnrollmentDraftFormData['guardianRelationship'])

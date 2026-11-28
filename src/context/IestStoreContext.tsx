@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { User as SupabaseUser } from '@supabase/supabase-js';
 import { supabase, OperationType, handleSupabaseError } from '../lib/supabase';
 import {
@@ -45,7 +45,17 @@ import {
   formatStorageDiagnosticSummary,
   type StorageUploadDiagnostic,
 } from '../utils/enrollmentStorage';
-import { isValidUploadedDocumentLink } from '../utils/enrollmentDraftStorage';
+import {
+  isValidUploadedDocumentLink,
+  filterFilesForEnrollmentSubmission,
+  type StudentEnrollmentOrigin,
+} from '../utils/enrollmentDraftStorage';
+import {
+  createRealtimeCoalescer,
+  shouldSyncCatalogToServer,
+  resolveEffectiveUserRole,
+  type SyncTableKey,
+} from '../utils/supabaseSync';
 import imgSanduicheAsset from '../assets/images/food_sanduiche_natural_1793894276484.jpg';
 import imgSucoAsset from '../assets/images/food_suco_natural_1793894277807.jpg';
 import imgSalgadoAsset from '../assets/images/food_salgado_assado_1793894278589.jpg';
@@ -74,6 +84,7 @@ interface IestStoreContextValue {
   authReady: boolean;
   syncingData: boolean;
   refreshDataFromSupabase: () => Promise<void>;
+  loadDocumentAuditLogs: (force?: boolean) => Promise<void>;
   currentUser: UserProfileDoc;
   activeRole: UserRole;
   setActiveRole: (role: UserRole) => void;
@@ -182,6 +193,7 @@ interface IestStoreContextValue {
     contractChoices?: string;
     imageAuthorization?: 'pendente' | 'autorizado' | 'nao_autorizado';
     evidenceSummary?: string;
+    studentOrigin?: StudentEnrollmentOrigin;
   }) => Promise<{ ok: boolean; enrollment?: EnrollmentRequestDoc; error?: string; diagnostic?: string }>;
   resubmitEnrollmentCorrection: (
     enrollmentId: string,
@@ -250,6 +262,23 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [notifications, setNotifications] = useState<UserNotificationDoc[]>([]);
   const [documentAuditLogs, setDocumentAuditLogs] = useState<DocumentAuditLogDoc[]>([]);
   const [cart, setCart] = useState<CartItemState[]>([]);
+
+  const firebaseUserRef = useRef<SupabaseUser | null>(null);
+  firebaseUserRef.current = firebaseUser;
+  const authoritativeRoleRef = useRef<UserRole>('responsavel');
+  const lastCatalogSyncSigRef = useRef<string>('');
+  const syncedProfileUidRef = useRef<string | null>(null);
+  const profileSyncPromiseRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
+  const cachedSelfProfileRef = useRef<{
+    uid: string;
+    role: UserRole;
+    profile?: UserProfileDoc;
+    fetchedAt: number;
+  } | null>(null);
+  const fullRefreshPromiseRef = useRef<Promise<void> | null>(null);
+  const fullRefreshTargetUidRef = useRef<string | null>(null);
+  const lastAuditLogsLoadAtRef = useRef<number>(0);
+  const lastAuditLogsScopeRef = useRef<string>('');
 
   const [staffTokens, setStaffTokens] = useState<{
     diretor: string | null;
@@ -367,39 +396,71 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   useEffect(() => {
     const activeToken = staffTokens.cozinha || staffTokens.diretor;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (activeToken) {
-      headers.Authorization = `Bearer ${activeToken}`;
+    const syncCheck = shouldSyncCatalogToServer({
+      staffToken: activeToken,
+      products,
+      lastSyncedSignature: lastCatalogSyncSigRef.current,
+    });
+    if (!syncCheck.shouldSync || !activeToken) {
+      return;
     }
+    lastCatalogSyncSigRef.current = syncCheck.nextSignature;
     fetch('/api/stock/sync', {
       method: 'POST',
-      headers,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${activeToken}`,
+      },
       body: JSON.stringify({ products }),
     }).catch(() => {});
   }, [products, staffTokens.cozinha, staffTokens.diretor]);
 
-  // Supabase Auth state listener
+  // Supabase Auth state listener (deduplicated per user UID)
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setFirebaseUser(session?.user ?? null);
-      setAuthReady(true);
-    });
+    let active = true;
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
-      const user = session?.user ?? null;
-      setFirebaseUser(user);
-      setAuthReady(true);
+    const syncUserProfileOnce = async (user: SupabaseUser | null) => {
+      if (!user) {
+        syncedProfileUidRef.current = null;
+        profileSyncPromiseRef.current = null;
+        cachedSelfProfileRef.current = null;
+        authoritativeRoleRef.current = 'responsavel';
+        setActiveRoleState('responsavel');
+        setStudents([]);
+        setEnrollments([]);
+        setOrders([]);
+        setUsersList([]);
+        setStockLogs([]);
+        setNotifications([]);
+        setDocumentAuditLogs([]);
+        lastAuditLogsLoadAtRef.current = 0;
+        lastAuditLogsScopeRef.current = '';
+        return;
+      }
 
-      if (user) {
-        const isBootstrap = user.email === 'projetosescolaresngam@gmail.com';
-        const defaultRole: UserRole = isBootstrap ? 'direcao' : 'responsavel';
+      if (syncedProfileUidRef.current === user.id && cachedSelfProfileRef.current?.uid === user.id) {
+        return;
+      }
+      if (profileSyncPromiseRef.current?.uid === user.id) {
+        return profileSyncPromiseRef.current.promise;
+      }
 
+      syncedProfileUidRef.current = user.id;
+      const defaultRole = resolveEffectiveUserRole({ email: user.email });
+      // Ensure authoritativeRoleRef immediately reflects at least the resolved email role while profile loads
+      if (authoritativeRoleRef.current === 'responsavel' && defaultRole !== 'responsavel') {
+        authoritativeRoleRef.current = defaultRole;
+      }
+
+      const task = (async () => {
         try {
           const { data: existingProfile, error: fetchErr } = await supabase
             .from('users')
             .select('*')
             .eq('uid', user.id)
             .maybeSingle();
+
+          if (!active) return;
 
           if (fetchErr) {
             if (
@@ -413,15 +474,25 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
 
           if (existingProfile) {
-            const resolvedRole: UserRole = isBootstrap
-              ? 'direcao'
-              : (existingProfile.role as UserRole) || 'responsavel';
+            const resolvedRole = resolveEffectiveUserRole({
+              email: user.email,
+              profileRole: existingProfile.role,
+            });
+            const normalizedProfile = { ...existingProfile, role: resolvedRole };
+            cachedSelfProfileRef.current = {
+              uid: user.id,
+              role: resolvedRole,
+              profile: normalizedProfile,
+              fetchedAt: Date.now(),
+            };
+            authoritativeRoleRef.current = resolvedRole;
             setActiveRoleState(resolvedRole);
             setUsersList((prev) => {
               const others = prev.filter((u) => u.uid !== existingProfile.uid);
-              return [{ ...existingProfile, role: resolvedRole }, ...others];
+              return [normalizedProfile, ...others];
             });
           } else if (!fetchErr) {
+            authoritativeRoleRef.current = defaultRole;
             setActiveRoleState(defaultRole);
             const now = new Date().toISOString();
             const userDoc: UserProfileDoc = {
@@ -436,6 +507,7 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             };
 
             const { error: insertErr } = await supabase.from('users').upsert([userDoc]);
+            if (!active) return;
             if (insertErr) {
               if (
                 insertErr.code === '42501' ||
@@ -446,28 +518,61 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 console.error('Supabase user upsert error:', insertErr.message);
               }
             } else {
+              cachedSelfProfileRef.current = {
+                uid: user.id,
+                role: defaultRole,
+                profile: userDoc,
+                fetchedAt: Date.now(),
+              };
               setUsersList((prev) => {
                 const others = prev.filter((u) => u.uid !== userDoc.uid);
                 return [userDoc, ...others];
               });
             }
           } else {
+            authoritativeRoleRef.current = defaultRole;
             setActiveRoleState(defaultRole);
           }
         } catch (error) {
           console.error('Supabase auth profile sync error:', error);
+        } finally {
+          if (profileSyncPromiseRef.current?.uid === user.id) {
+            profileSyncPromiseRef.current = null;
+          }
         }
-      } else {
-        setActiveRoleState('responsavel');
-        setStudents([]);
-        setEnrollments([]);
-        setOrders([]);
-        setUsersList([]);
-        setNotifications([]);
-      }
+      })();
+
+      profileSyncPromiseRef.current = { uid: user.id, promise: task };
+      return task;
+    };
+
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (!active) return;
+      const sessionUser = session?.user ?? null;
+      setFirebaseUser((prev) =>
+        prev?.id === sessionUser?.id ? prev : sessionUser
+      );
+      setAuthReady(true);
+      void syncUserProfileOnce(sessionUser);
     });
 
-    return () => subscription.unsubscribe();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (!active) return;
+      const user = session?.user ?? null;
+      setFirebaseUser((prev) => {
+        if (prev?.id === user?.id && event !== 'USER_UPDATED') {
+          return prev;
+        }
+        return user;
+      });
+      setAuthReady(true);
+      await syncUserProfileOnce(user);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
   const formatSupabaseActionError = (err: { message?: string; code?: string } | null | undefined, action: string): string => {
@@ -482,273 +587,508 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return raw ? `Erro ao ${action} no Supabase: ${raw}` : `Não foi possível ${action} no Supabase.`;
   };
 
-  // Fetch all authorized tables from Supabase
-  const refreshDataFromSupabase = useCallback(async () => {
-    setSyncingData(true);
+  const isPermDeniedErr = (err?: { code?: string; message?: string } | null) =>
+    err?.code === '42501' || Boolean(err?.message?.toLowerCase().includes('permission denied'));
+
+  const fetchGradesTable = useCallback(async () => {
     try {
-      try {
-        const { data: gradesData, error: gradesErr } = await supabase
-          .from('grades')
-          .select('*')
-          .order('name', { ascending: true });
-        if (gradesErr) {
-          console.error('Supabase grades load error:', gradesErr.message);
-        } else if (gradesData) {
-          setGrades(gradesData);
-        }
-      } catch {}
+      const { data, error } = await supabase
+        .from('grades')
+        .select('*')
+        .order('name', { ascending: true });
+      if (error) {
+        console.error('Supabase grades load error:', error.message);
+      } else if (data) {
+        setGrades(data);
+      }
+    } catch {}
+  }, []);
 
-      try {
-        const { data: prodData, error: prodErr } = await supabase
-          .from('products')
-          .select('*')
-          .order('name', { ascending: true });
-        if (prodErr) {
-          console.error('Supabase products load error:', prodErr.message);
-        } else if (prodData) {
-          setProducts(
-            prodData.map((p: CanteenProductDoc) => ({
-              ...p,
-              imageUrl: resolveBundledProductImageUrl(p.imageUrl),
-            }))
+  const fetchProductsTable = useCallback(async () => {
+    try {
+      const { data, error } = await supabase
+        .from('products')
+        .select('*')
+        .order('name', { ascending: true });
+      if (error) {
+        console.error('Supabase products load error:', error.message);
+      } else if (data) {
+        setProducts(
+          data.map((p: CanteenProductDoc) => ({
+            ...p,
+            imageUrl: resolveBundledProductImageUrl(p.imageUrl),
+          }))
+        );
+      }
+    } catch {}
+  }, []);
+
+  const fetchOperationalConfigTable = useCallback(async () => {
+    try {
+      const { data, error } = await supabase
+        .from('operational_config')
+        .select('*')
+        .eq('id', 'default')
+        .maybeSingle();
+      if (!error && data) {
+        setOperationalConfig((prev) => ({
+          ...prev,
+          schoolName: data.schoolName || prev.schoolName,
+          academicYear: data.academicYear || prev.academicYear,
+          enrollmentPeriodLabel: data.enrollmentPeriodLabel || prev.enrollmentPeriodLabel,
+          morningOrderWindow: data.morningOrderWindow || prev.morningOrderWindow,
+          afternoonOrderWindow: data.afternoonOrderWindow || prev.afternoonOrderWindow,
+          reservationMinutes:
+            typeof data.reservationMinutes === 'number'
+              ? data.reservationMinutes
+              : prev.reservationMinutes,
+          allowAuthorizedInPersonPayment:
+            typeof data.allowAuthorizedInPersonPayment === 'boolean'
+              ? data.allowAuthorizedInPersonPayment
+              : prev.allowAuthorizedInPersonPayment,
+          lgpdDpoContact: data.lgpdDpoContact ?? prev.lgpdDpoContact,
+          dataRetentionMonths:
+            typeof data.dataRetentionMonths === 'number'
+              ? data.dataRetentionMonths
+              : prev.dataRetentionMonths,
+        }));
+      }
+    } catch {}
+  }, []);
+
+  const fetchStockLogsTable = useCallback(async (role: UserRole) => {
+    if (role !== 'direcao' && role !== 'secretaria' && role !== 'cozinheira') return;
+    try {
+      const { data, error } = await supabase
+        .from('stock_logs')
+        .select('*')
+        .order('createdAt', { ascending: false });
+      if (error) {
+        if (isPermDeniedErr(error)) {
+          console.warn('Supabase stock_logs permission warning:', error.message);
+        } else {
+          console.error('Supabase stock_logs load error:', error.message);
+        }
+      } else if (data) {
+        setStockLogs(data);
+      }
+    } catch {}
+  }, []);
+
+  const fetchStudentsTable = useCallback(async (userId: string, role: UserRole) => {
+    const isStaff = role === 'direcao' || role === 'secretaria' || role === 'cozinheira';
+    try {
+      let query = supabase.from('students').select('*').order('createdAt', { ascending: false });
+      if (!isStaff) {
+        query = query.eq('guardianUid', userId);
+      }
+      const { data, error } = await query;
+      if (error) {
+        if (isPermDeniedErr(error)) {
+          console.warn('Supabase students permission warning:', error.message);
+        } else {
+          console.error('Supabase students load error:', error.message);
+        }
+      } else if (data) {
+        setStudents(data);
+      }
+    } catch {}
+  }, []);
+
+  const fetchEnrollmentsTable = useCallback(async (userId: string, role: UserRole) => {
+    if (role === 'cozinheira') return;
+    try {
+      let query = supabase.from('enrollments').select('*').order('createdAt', { ascending: false });
+      if (role === 'responsavel') {
+        query = query.eq('guardianUid', userId);
+      }
+      const { data, error } = await query;
+      if (error) {
+        if (isPermDeniedErr(error)) {
+          console.warn('Supabase enrollments permission warning:', error.message);
+        } else {
+          console.error('Supabase enrollments load error:', error.message);
+        }
+      } else if (data) {
+        setEnrollments(data);
+      }
+    } catch {}
+  }, []);
+
+  const fetchOrdersTable = useCallback(async (userId: string, role: UserRole) => {
+    try {
+      let query = supabase.from('orders').select('*').order('createdAt', { ascending: false });
+      if (role !== 'direcao' && role !== 'cozinheira') {
+        query = query.eq('guardianUid', userId);
+      }
+      const { data, error } = await query;
+      if (error) {
+        if (isPermDeniedErr(error)) {
+          console.warn(
+            'Supabase orders permission warning (execute supabase_fix_permissions.sql no SQL Editor):',
+            error.message
           );
+        } else {
+          console.error('Supabase orders load error:', error.message);
         }
-      } catch {}
-
-      try {
-        const { data: cfgData, error: cfgErr } = await supabase
-          .from('operational_config')
-          .select('*')
-          .eq('id', 'default')
-          .maybeSingle();
-        if (!cfgErr && cfgData) {
-          setOperationalConfig((prev) => ({
-            ...prev,
-            schoolName: cfgData.schoolName || prev.schoolName,
-            academicYear: cfgData.academicYear || prev.academicYear,
-            enrollmentPeriodLabel: cfgData.enrollmentPeriodLabel || prev.enrollmentPeriodLabel,
-            morningOrderWindow: cfgData.morningOrderWindow || prev.morningOrderWindow,
-            afternoonOrderWindow: cfgData.afternoonOrderWindow || prev.afternoonOrderWindow,
-            reservationMinutes:
-              typeof cfgData.reservationMinutes === 'number'
-                ? cfgData.reservationMinutes
-                : prev.reservationMinutes,
-            allowAuthorizedInPersonPayment:
-              typeof cfgData.allowAuthorizedInPersonPayment === 'boolean'
-                ? cfgData.allowAuthorizedInPersonPayment
-                : prev.allowAuthorizedInPersonPayment,
-            lgpdDpoContact: cfgData.lgpdDpoContact ?? prev.lgpdDpoContact,
-            dataRetentionMonths:
-              typeof cfgData.dataRetentionMonths === 'number'
-                ? cfgData.dataRetentionMonths
-                : prev.dataRetentionMonths,
-          }));
-        }
-      } catch {}
-
-      if (!firebaseUser) {
-        setStockLogs([]);
-        setStudents([]);
-        setEnrollments([]);
-        setOrders([]);
-        setUsersList([]);
-        setNotifications([]);
-        return;
+      } else if (data) {
+        setOrders(data);
       }
+    } catch {}
+  }, []);
 
-      const isBootstrapAdmin = firebaseUser.email === 'projetosescolaresngam@gmail.com';
-      let effectiveRole: UserRole = isBootstrapAdmin ? 'direcao' : 'responsavel';
-
+  const fetchUsersTable = useCallback(
+    async (userId: string, role: UserRole, email?: string | null) => {
       try {
-        const { data: selfProfile } = await supabase
-          .from('users')
-          .select('role')
-          .eq('uid', firebaseUser.id)
-          .maybeSingle();
-        if (selfProfile?.role && !isBootstrapAdmin) {
-          effectiveRole = selfProfile.role as UserRole;
+        let query = supabase.from('users').select('*').order('name', { ascending: true });
+        if (role !== 'direcao' && role !== 'secretaria') {
+          query = query.eq('uid', userId);
         }
-      } catch {}
-
-      setActiveRoleState(effectiveRole);
-
-      const isPermDenied = (err?: { code?: string; message?: string } | null) =>
-        err?.code === '42501' || Boolean(err?.message?.toLowerCase().includes('permission denied'));
-
-      const isStaff =
-        effectiveRole === 'direcao' ||
-        effectiveRole === 'secretaria' ||
-        effectiveRole === 'cozinheira';
-
-      if (isStaff) {
-        try {
-          const { data: logsData, error: logsErr } = await supabase
-            .from('stock_logs')
-            .select('*')
-            .order('createdAt', { ascending: false });
-          if (logsErr) {
-            if (isPermDenied(logsErr)) {
-              console.warn('Supabase stock_logs permission warning:', logsErr.message);
-            } else {
-              console.error('Supabase stock_logs load error:', logsErr.message);
-            }
-          } else if (logsData) {
-            setStockLogs(logsData);
-          }
-        } catch {}
-      }
-
-      try {
-        let stuQuery = supabase.from('students').select('*').order('createdAt', { ascending: false });
-        if (!isStaff) {
-          stuQuery = stuQuery.eq('guardianUid', firebaseUser.id);
-        }
-        const { data: stuData, error: stuErr } = await stuQuery;
-        if (stuErr) {
-          if (isPermDenied(stuErr)) {
-            console.warn('Supabase students permission warning:', stuErr.message);
-          } else {
-            console.error('Supabase students load error:', stuErr.message);
-          }
-        } else if (stuData) {
-          setStudents(stuData);
-        }
-      } catch {}
-
-      if (effectiveRole !== 'cozinheira') {
-        try {
-          let enrQuery = supabase.from('enrollments').select('*').order('createdAt', { ascending: false });
-          if (effectiveRole === 'responsavel') {
-            enrQuery = enrQuery.eq('guardianUid', firebaseUser.id);
-          }
-          const { data: enrData, error: enrErr } = await enrQuery;
-          if (enrErr) {
-            if (isPermDenied(enrErr)) {
-              console.warn('Supabase enrollments permission warning:', enrErr.message);
-            } else {
-              console.error('Supabase enrollments load error:', enrErr.message);
-            }
-          } else if (enrData) {
-            setEnrollments(enrData);
-          }
-        } catch {}
-      }
-
-      try {
-        let ordQuery = supabase.from('orders').select('*').order('createdAt', { ascending: false });
-        if (effectiveRole !== 'direcao' && effectiveRole !== 'cozinheira') {
-          ordQuery = ordQuery.eq('guardianUid', firebaseUser.id);
-        }
-        const { data: ordData, error: ordErr } = await ordQuery;
-        if (ordErr) {
-          if (isPermDenied(ordErr)) {
-            console.warn(
-              'Supabase orders permission warning (execute supabase_fix_permissions.sql no SQL Editor):',
-              ordErr.message
-            );
-          } else {
-            console.error('Supabase orders load error:', ordErr.message);
-          }
-        } else if (ordData) {
-          setOrders(ordData);
-        }
-      } catch {}
-
-      try {
-        let usrQuery = supabase.from('users').select('*').order('name', { ascending: true });
-        if (effectiveRole !== 'direcao' && effectiveRole !== 'secretaria') {
-          usrQuery = usrQuery.eq('uid', firebaseUser.id);
-        }
-        const { data: usrData, error: usrErr } = await usrQuery;
-        if (usrErr) {
-          if (isPermDenied(usrErr)) {
+        const { data, error } = await query;
+        if (error) {
+          if (isPermDeniedErr(error)) {
             console.warn(
               'Supabase users permission warning (execute supabase_fix_permissions.sql no SQL Editor):',
-              usrErr.message
+              error.message
             );
           } else {
-            console.error('Supabase users load error:', usrErr.message);
+            console.error('Supabase users load error:', error.message);
           }
-        } else if (usrData) {
-          setUsersList(usrData);
+        } else if (data) {
+          setUsersList(data);
+          const selfRow = data.find((u: UserProfileDoc) => u.uid === userId);
+          if (selfRow) {
+            const resolvedRole = resolveEffectiveUserRole({
+              email,
+              profileRole: selfRow.role,
+            });
+            cachedSelfProfileRef.current = {
+              uid: userId,
+              role: resolvedRole,
+              profile: { ...selfRow, role: resolvedRole },
+              fetchedAt: Date.now(),
+            };
+            authoritativeRoleRef.current = resolvedRole;
+            setActiveRoleState(resolvedRole);
+          }
         }
       } catch {}
+    },
+    []
+  );
 
-      try {
-        const { data: notifData, error: notifErr } = await supabase
-          .from('notifications')
-          .select('*')
-          .eq('targetUid', firebaseUser.id)
-          .order('createdAt', { ascending: false });
-        if (!notifErr && notifData) {
-          setNotifications(notifData);
-        }
-      } catch {}
-
-      if (effectiveRole !== 'cozinheira') {
-        try {
-          const { data: auditData, error: auditErr } = await supabase
-            .from('document_audit_logs')
-            .select('*')
-            .order('createdAt', { ascending: false })
-            .limit(100);
-          if (!auditErr && auditData) {
-            setDocumentAuditLogs(auditData as DocumentAuditLogDoc[]);
-          }
-        } catch {}
-      } else {
-        setDocumentAuditLogs([]);
+  const fetchNotificationsTable = useCallback(async (userId: string) => {
+    try {
+      const { data, error } = await supabase
+        .from('notifications')
+        .select('*')
+        .eq('targetUid', userId)
+        .order('createdAt', { ascending: false });
+      if (!error && data) {
+        setNotifications(data);
       }
-    } finally {
-      setSyncingData(false);
-    }
-  }, [firebaseUser]);
+    } catch {}
+  }, []);
 
-  // Initial load + Supabase Realtime synchronization across all tables
+  // On-demand loader for document_audit_logs (used in Director Portal without penalizing every refresh)
+  const loadDocumentAuditLogs = useCallback(async (force = false) => {
+    const user = firebaseUserRef.current;
+    if (!user) {
+      setDocumentAuditLogs([]);
+      lastAuditLogsScopeRef.current = '';
+      return;
+    }
+    if (profileSyncPromiseRef.current?.uid === user.id) {
+      await profileSyncPromiseRef.current.promise;
+    }
+    const role = authoritativeRoleRef.current;
+    if (role === 'cozinheira') {
+      setDocumentAuditLogs([]);
+      return;
+    }
+    const scopeKey = `${user.id}:${role}`;
+    const now = Date.now();
+    if (
+      !force &&
+      lastAuditLogsScopeRef.current === scopeKey &&
+      lastAuditLogsLoadAtRef.current > 0 &&
+      now - lastAuditLogsLoadAtRef.current < 15_000
+    ) {
+      return;
+    }
+    try {
+      const { data: auditData, error: auditErr } = await supabase
+        .from('document_audit_logs')
+        .select('*')
+        .order('createdAt', { ascending: false })
+        .limit(100);
+      if (!auditErr && auditData) {
+        lastAuditLogsLoadAtRef.current = Date.now();
+        lastAuditLogsScopeRef.current = scopeKey;
+        setDocumentAuditLogs(auditData as DocumentAuditLogDoc[]);
+      }
+    } catch {}
+  }, []);
+
+  // Fetch all authorized tables from Supabase (parallelized & deduplicated per target UID)
+  const executeFullRefresh = useCallback(
+    async (options?: { useRecentRoleCache?: boolean }): Promise<void> => {
+      const useRecentRoleCache = options?.useRecentRoleCache ?? false;
+      const targetUid = firebaseUserRef.current?.id || null;
+
+      if (fullRefreshPromiseRef.current) {
+        if (fullRefreshTargetUidRef.current === targetUid && useRecentRoleCache) {
+          return fullRefreshPromiseRef.current;
+        }
+        try {
+          await fullRefreshPromiseRef.current;
+        } catch {}
+      }
+
+      const run = async () => {
+        setSyncingData(true);
+        try {
+          const user = firebaseUserRef.current;
+          const publicLoads = Promise.allSettled([
+            fetchGradesTable(),
+            fetchProductsTable(),
+            fetchOperationalConfigTable(),
+          ]);
+
+          if (!user) {
+            setStockLogs([]);
+            setStudents([]);
+            setEnrollments([]);
+            setOrders([]);
+            setUsersList([]);
+            setNotifications([]);
+            setDocumentAuditLogs([]);
+            await publicLoads;
+            return;
+          }
+
+          if (profileSyncPromiseRef.current?.uid === user.id) {
+            await profileSyncPromiseRef.current.promise;
+          }
+
+          let effectiveRole = resolveEffectiveUserRole({ email: user.email });
+          const cached = cachedSelfProfileRef.current;
+          const cacheFresh = Boolean(
+            useRecentRoleCache &&
+              cached &&
+              cached.uid === user.id &&
+              Date.now() - cached.fetchedAt < 10_000
+          );
+
+          if (cacheFresh && cached) {
+            effectiveRole = cached.role;
+          } else {
+            try {
+              const { data: selfProfile } = await supabase
+                .from('users')
+                .select('*')
+                .eq('uid', user.id)
+                .maybeSingle();
+              effectiveRole = resolveEffectiveUserRole({
+                email: user.email,
+                profileRole: selfProfile?.role,
+              });
+              if (selfProfile) {
+                const normalized = { ...selfProfile, role: effectiveRole };
+                cachedSelfProfileRef.current = {
+                  uid: user.id,
+                  role: effectiveRole,
+                  profile: normalized,
+                  fetchedAt: Date.now(),
+                };
+                if (effectiveRole !== 'direcao' && effectiveRole !== 'secretaria') {
+                  setUsersList([normalized]);
+                }
+              }
+            } catch {}
+          }
+
+          authoritativeRoleRef.current = effectiveRole;
+          setActiveRoleState(effectiveRole);
+
+          const needFullUsersFetch =
+            effectiveRole === 'direcao' ||
+            effectiveRole === 'secretaria' ||
+            !cachedSelfProfileRef.current?.profile;
+
+          const userLoads: Promise<unknown>[] = [
+            publicLoads,
+            fetchStudentsTable(user.id, effectiveRole),
+            fetchOrdersTable(user.id, effectiveRole),
+            fetchNotificationsTable(user.id),
+          ];
+
+          if (effectiveRole !== 'cozinheira') {
+            userLoads.push(fetchEnrollmentsTable(user.id, effectiveRole));
+          }
+          if (
+            effectiveRole === 'direcao' ||
+            effectiveRole === 'secretaria' ||
+            effectiveRole === 'cozinheira'
+          ) {
+            userLoads.push(fetchStockLogsTable(effectiveRole));
+          }
+          if (needFullUsersFetch) {
+            userLoads.push(fetchUsersTable(user.id, effectiveRole, user.email));
+          }
+
+          await Promise.allSettled(userLoads);
+        } finally {
+          setSyncingData(false);
+          fullRefreshPromiseRef.current = null;
+          fullRefreshTargetUidRef.current = null;
+        }
+      };
+
+      const promise = run();
+      fullRefreshTargetUidRef.current = targetUid;
+      fullRefreshPromiseRef.current = promise;
+      return promise;
+    },
+    [
+      fetchGradesTable,
+      fetchProductsTable,
+      fetchOperationalConfigTable,
+      fetchStudentsTable,
+      fetchOrdersTable,
+      fetchNotificationsTable,
+      fetchEnrollmentsTable,
+      fetchStockLogsTable,
+      fetchUsersTable,
+    ]
+  );
+
+  // Manual full refresh always bypasses short-lived role cache to ensure fresh data & permissions
+  const refreshDataFromSupabase = useCallback(async () => {
+    await executeFullRefresh({ useRecentRoleCache: false });
+  }, [executeFullRefresh]);
+
+  const activeAuthUid = firebaseUser?.id || null;
+
+  // Initial load + selective, debounced Supabase Realtime synchronization (paused when tab hidden)
   useEffect(() => {
     if (!authReady) return;
-    refreshDataFromSupabase();
+    void executeFullRefresh({ useRecentRoleCache: true });
+
+    const coalescer = createRealtimeCoalescer({
+      debounceMs: 300,
+      isHidden: () =>
+        typeof document !== 'undefined' && document.visibilityState === 'hidden',
+      onFlush: async (dirtyTables: SyncTableKey[]) => {
+        const user = firebaseUserRef.current;
+        const role = authoritativeRoleRef.current;
+        const tasks: Promise<unknown>[] = [];
+
+        for (const table of dirtyTables) {
+          switch (table) {
+            case 'grades':
+              tasks.push(fetchGradesTable());
+              break;
+            case 'products':
+              tasks.push(fetchProductsTable());
+              break;
+            case 'operational_config':
+              tasks.push(fetchOperationalConfigTable());
+              break;
+            case 'students':
+              if (user) tasks.push(fetchStudentsTable(user.id, role));
+              break;
+            case 'enrollments':
+              if (user) tasks.push(fetchEnrollmentsTable(user.id, role));
+              break;
+            case 'orders':
+              if (user) tasks.push(fetchOrdersTable(user.id, role));
+              break;
+            case 'stock_logs':
+              if (user) tasks.push(fetchStockLogsTable(role));
+              break;
+            case 'notifications':
+              if (user) tasks.push(fetchNotificationsTable(user.id));
+              break;
+            case 'users':
+              if (user) tasks.push(fetchUsersTable(user.id, role, user.email));
+              break;
+          }
+        }
+
+        if (tasks.length > 0) {
+          await Promise.allSettled(tasks);
+        }
+      },
+    });
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void coalescer.flushIfVisible();
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
 
     const channel = supabase
-      .channel(`iest-realtime-${firebaseUser?.id || 'anon'}`)
+      .channel(`iest-realtime-${activeAuthUid || 'anon'}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'grades' }, () => {
-        refreshDataFromSupabase();
+        coalescer.enqueue('grades');
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, () => {
-        refreshDataFromSupabase();
+        coalescer.enqueue('products');
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'operational_config' }, () => {
-        refreshDataFromSupabase();
+        coalescer.enqueue('operational_config');
       });
 
-    if (firebaseUser) {
+    if (activeAuthUid) {
       channel
         .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, () => {
-          refreshDataFromSupabase();
+          coalescer.enqueue('students');
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'enrollments' }, () => {
-          refreshDataFromSupabase();
+          coalescer.enqueue('enrollments');
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
-          refreshDataFromSupabase();
+          coalescer.enqueue('orders');
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_logs' }, () => {
-          refreshDataFromSupabase();
+          coalescer.enqueue('stock_logs');
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, () => {
-          refreshDataFromSupabase();
+          coalescer.enqueue('notifications');
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, () => {
-          refreshDataFromSupabase();
+          coalescer.enqueue('users');
         });
     }
 
     channel.subscribe();
 
     return () => {
+      coalescer.dispose();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
       supabase.removeChannel(channel);
     };
-  }, [authReady, firebaseUser, refreshDataFromSupabase]);
+  }, [
+    authReady,
+    activeAuthUid,
+    executeFullRefresh,
+    fetchGradesTable,
+    fetchProductsTable,
+    fetchOperationalConfigTable,
+    fetchStudentsTable,
+    fetchEnrollmentsTable,
+    fetchOrdersTable,
+    fetchStockLogsTable,
+    fetchNotificationsTable,
+    fetchUsersTable,
+  ]);
 
   const loginWithGoogle = async () => {
     const { error } = await supabase.auth.signInWithOAuth({
@@ -854,6 +1194,12 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const logoutUser = async () => {
     await supabase.auth.signOut({ scope: 'global' });
+    syncedProfileUidRef.current = null;
+    profileSyncPromiseRef.current = null;
+    cachedSelfProfileRef.current = null;
+    authoritativeRoleRef.current = 'responsavel';
+    lastAuditLogsLoadAtRef.current = 0;
+    lastAuditLogsScopeRef.current = '';
     setFirebaseUser(null);
     setActiveRoleState('responsavel');
     setStudents([]);
@@ -1116,8 +1462,9 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         };
       }
 
-      for (const [, upProd] of updatedMap.entries()) {
-        const { error: prodErr } = await supabase.from('products').upsert([upProd]);
+      const updatedProductsList = Array.from(updatedMap.values());
+      if (updatedProductsList.length > 0) {
+        const { error: prodErr } = await supabase.from('products').upsert(updatedProductsList);
         if (prodErr) {
           console.error('Supabase product stock sync error:', prodErr.message);
         }
@@ -1504,13 +1851,21 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
 
     const now = new Date().toISOString();
-    const { error } = await supabase
+    const { data: updatedProductRow, error } = await supabase
       .from('products')
       .update({ [field]: value, updatedAt: now })
-      .eq('productId', productId);
+      .eq('productId', productId)
+      .select('productId')
+      .maybeSingle();
 
     if (error) {
       return { ok: false, message: formatSupabaseActionError(error, 'atualizar disponibilidade do item') };
+    }
+    if (!updatedProductRow) {
+      return {
+        ok: false,
+        message: 'Produto não encontrado no Supabase ou sem permissão RLS para atualização.',
+      };
     }
 
     setProducts((prev) =>
@@ -1565,9 +1920,24 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       createdAt: now,
     };
 
-    const { error: prodErr } = await supabase.from('products').upsert([updatedProd]);
+    const { data: updatedProdRow, error: prodErr } = await supabase
+      .from('products')
+      .update({
+        producedQty: calc.producedQty,
+        availableQty: calc.availableQty,
+        updatedAt: now,
+      })
+      .eq('productId', productId)
+      .select('productId')
+      .maybeSingle();
     if (prodErr) {
       return { ok: false, message: formatSupabaseActionError(prodErr, 'atualizar estoque do produto') };
+    }
+    if (!updatedProdRow) {
+      return {
+        ok: false,
+        message: 'Produto não encontrado no Supabase ou sem permissão RLS para ajustar o estoque.',
+      };
     }
 
     const { error: logErr } = await supabase.from('stock_logs').upsert([newLog]);
@@ -1980,6 +2350,7 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     contractChoices?: string;
     imageAuthorization?: 'pendente' | 'autorizado' | 'nao_autorizado';
     evidenceSummary?: string;
+    studentOrigin?: StudentEnrollmentOrigin;
   }): Promise<{ ok: boolean; enrollment?: EnrollmentRequestDoc; error?: string; diagnostic?: string }> => {
     if (!firebaseUser) {
       return {
@@ -2001,19 +2372,19 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return { ok: false, error: 'Selecione uma série/turma válida.' };
     }
 
-    if (
-      !payload.files ||
-      payload.files.length === 0 ||
-      payload.files.some(
-        (f) =>
-          !(f.file instanceof File) &&
-          !isValidUploadedDocumentLink(f.uploadedItem, firebaseUser.id)
-      )
-    ) {
+    const resolvedOrigin: StudentEnrollmentOrigin =
+      payload.studentOrigin === 'returning' ? 'returning' : 'new';
+    const isReturningStudent = resolvedOrigin === 'returning';
+
+    const filesCheck = filterFilesForEnrollmentSubmission({
+      studentOrigin: resolvedOrigin,
+      files: payload.files,
+      authUid: firebaseUser.id,
+    });
+    if (!filesCheck.ok) {
       return {
         ok: false,
-        error:
-          'Todos os documentos obrigatórios devem ser anexados com arquivos reais (PDF, PNG, JPG ou WEBP) antes de concluir a matrícula.',
+        error: filesCheck.error,
       };
     }
 
@@ -2025,13 +2396,13 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const uploadedItems: UploadedDocumentItem[] = [];
     const uploadedKeys: string[] = [];
 
-    for (const f of payload.files) {
+    for (const f of filesCheck.filesToProcess) {
       if (!f.file && isValidUploadedDocumentLink(f.uploadedItem, firebaseUser.id)) {
         uploadedItems.push(f.uploadedItem);
         continue;
       }
 
-      if (!f.file) {
+      if (!(f.file instanceof File)) {
         await rollbackOrphanedStorageFiles(
           enrollmentId,
           uploadedKeys,
@@ -2081,6 +2452,30 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     const documentsSummary = uploadedItems;
 
+    const mergeStudentOriginJson = (rawJson?: string): string => {
+      try {
+        const parsed = rawJson ? (JSON.parse(rawJson) as Record<string, unknown>) : {};
+        return JSON.stringify({
+          ...parsed,
+          studentOrigin: resolvedOrigin,
+          isReturningStudent,
+        });
+      } catch {
+        return JSON.stringify({
+          studentOrigin: resolvedOrigin,
+          isReturningStudent,
+        });
+      }
+    };
+
+    const originSummaryText = isReturningStudent
+      ? 'Aluno antigo ou atual (documentos opcionais)'
+      : 'Aluno novo (documentação obrigatória)';
+    const docsCountText =
+      documentsSummary.length === 0
+        ? 'sem novos anexos documentais (dispensa aluno antigo/atual)'
+        : `${documentsSummary.length} documento(s) no Storage privado`;
+
     const historySummary: EnrollmentHistoryEntry[] = [
       {
         timestamp: now,
@@ -2088,7 +2483,7 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         actorRole: activeRole,
         fromStatus: 'Nova',
         toStatus: 'Recebida',
-        note: `Solicitação de matrícula, ${documentsSummary.length} documentos no Storage privado e contrato 2027 registrados.`,
+        note: `Solicitação de matrícula (${originSummaryText}), ${docsCountText} e contrato 2027 registrados.`,
       },
     ];
 
@@ -2114,12 +2509,14 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       contractHash: payload.contractHash,
       contractStatus: payload.contractStatus,
       guardianDetails: payload.guardianDetails,
-      contractChoices: payload.contractChoices,
+      contractChoices: mergeStudentOriginJson(payload.contractChoices),
       imageAuthorization: payload.imageAuthorization,
-      evidenceSummary: payload.evidenceSummary,
+      evidenceSummary: mergeStudentOriginJson(payload.evidenceSummary),
       status: 'Recebida',
       correctionNote: '',
-      internalNotes: 'Aguardando conferência da secretaria.',
+      internalNotes: isReturningStudent
+        ? `Aluno antigo ou atual — conferência pela secretaria${documentsSummary.length === 0 ? ' (sem novos anexos)' : ''}.`
+        : 'Aguardando conferência da secretaria.',
       historySummary: JSON.stringify(historySummary),
       createdAt: now,
       updatedAt: now,
@@ -2155,7 +2552,10 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       notificationId: `notif-enr-${Date.now()}`,
       targetUid: firebaseUser.id,
       title: `Matrícula ${protocol} recebida pela Secretaria`,
-      message: `A solicitação de matrícula de ${payload.studentName} (${grade.name}) foi registrada com ${documentsSummary.length} documento(s) seguro(s).`,
+      message:
+        isReturningStudent && documentsSummary.length === 0
+          ? `A solicitação de matrícula de ${payload.studentName} (${grade.name} · Aluno antigo ou atual) foi registrada sem necessidade de reenvio de documentos.`
+          : `A solicitação de matrícula de ${payload.studentName} (${grade.name}) foi registrada com ${documentsSummary.length} documento(s) seguro(s).`,
       category: 'matricula',
       channelStatus: 'Supabase Realtime',
       read: false,
@@ -2720,9 +3120,20 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const now = new Date().toISOString();
     const updated = { ...target, ...updates, updatedAt: now };
 
-    const { error } = await supabase.from('grades').upsert([updated]);
+    const { data: updatedGradeRow, error } = await supabase
+      .from('grades')
+      .update({ ...updates, updatedAt: now })
+      .eq('gradeId', gradeId)
+      .select('gradeId')
+      .maybeSingle();
     if (error) {
       return { ok: false, message: formatSupabaseActionError(error, 'atualizar turma/vagas') };
+    }
+    if (!updatedGradeRow) {
+      return {
+        ok: false,
+        message: 'Turma não encontrada no Supabase ou sem permissão RLS para atualização.',
+      };
     }
 
     setGrades((prev) => prev.map((g) => (g.gradeId === gradeId ? updated : g)));
@@ -2776,13 +3187,40 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
 
     const now = new Date().toISOString();
-    const { error } = await supabase
+    const { data: updatedUserRow, error } = await supabase
       .from('users')
       .update({ role: newRole, updatedAt: now })
-      .eq('uid', uid);
+      .eq('uid', uid)
+      .select('uid')
+      .maybeSingle();
 
     if (error) {
       return { ok: false, message: formatSupabaseActionError(error, 'alterar perfil do usuário') };
+    }
+    if (!updatedUserRow) {
+      return {
+        ok: false,
+        message: 'Usuário não encontrado no Supabase ou sem permissão RLS para alterar o perfil.',
+      };
+    }
+
+    if (uid === firebaseUser.id) {
+      const effectiveSelfRole = resolveEffectiveUserRole({
+        email: firebaseUser.email,
+        profileRole: newRole,
+      });
+      authoritativeRoleRef.current = effectiveSelfRole;
+      setActiveRoleState(effectiveSelfRole);
+      if (cachedSelfProfileRef.current?.uid === uid) {
+        cachedSelfProfileRef.current = {
+          ...cachedSelfProfileRef.current,
+          role: effectiveSelfRole,
+          profile: cachedSelfProfileRef.current.profile
+            ? { ...cachedSelfProfileRef.current.profile, role: effectiveSelfRole, updatedAt: now }
+            : undefined,
+          fetchedAt: Date.now(),
+        };
+      }
     }
 
     setUsersList((prev) =>
@@ -2843,6 +3281,7 @@ export const IestStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         authReady,
         syncingData,
         refreshDataFromSupabase,
+        loadDocumentAuditLogs,
         currentUser,
         activeRole,
         setActiveRole,

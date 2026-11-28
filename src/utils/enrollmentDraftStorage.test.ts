@@ -13,6 +13,10 @@ import {
   loadEnrollmentDraft,
   saveEnrollmentDraft,
   deleteEnrollmentDraft,
+  validateStudentOriginSelection,
+  filterFilesForEnrollmentSubmission,
+  parseEnrollmentStudentOrigin,
+  computeCompletedSteps,
   type WizardDocFileState,
 } from './enrollmentDraftStorage.ts';
 import {
@@ -238,6 +242,7 @@ test('Teste 4: Preencher todas as seis etapas e verificar recuperação integral
   form.studentName = 'Lucas Pereira Santos';
   form.studentBirthDate = '2015-09-22';
   form.studentCpf = '111.222.333-44';
+  form.studentOrigin = 'new';
   // Etapa 2
   form.guardianName = 'Carlos Pereira Santos';
   form.guardianRelationship = 'Pai';
@@ -548,4 +553,152 @@ test('Teste 10: Documentos anexados na Etapa 4 não forjam recuperação local e
     }).allowed,
     false
   );
+});
+
+test('Teste 11: Validação da pergunta obrigatória de aluno antigo/atual vs aluno novo', () => {
+  assert.equal(validateStudentOriginSelection('returning'), true);
+  assert.equal(validateStudentOriginSelection('new'), true);
+  assert.equal(validateStudentOriginSelection(''), false);
+  assert.equal(validateStudentOriginSelection(undefined), false);
+  assert.equal(validateStudentOriginSelection('outro'), false);
+
+  const formMissingOrigin = createEmptyEnrollmentDraftFormData('grade-1');
+  formMissingOrigin.studentName = 'Gabriel Lima';
+  formMissingOrigin.studentBirthDate = '2017-03-10';
+  assert.equal(computeCompletedSteps(formMissingOrigin, 1).includes(1), false);
+
+  formMissingOrigin.studentOrigin = 'returning';
+  assert.equal(hasMeaningfulDraftData(createEmptyEnrollmentDraftFormData('grade-1'), 1), false);
+  const onlyOriginForm = createEmptyEnrollmentDraftFormData('grade-1');
+  onlyOriginForm.studentOrigin = 'returning';
+  assert.equal(hasMeaningfulDraftData(onlyOriginForm, 1), true);
+  assert.equal(computeCompletedSteps(formMissingOrigin, 1).includes(1), true);
+});
+
+test('Teste 12: Cenários 1 e 2 — Aluno antigo/atual conclui sem documentos ou com envio voluntário parcial sem criar arquivos falsos', () => {
+  const ownerUid = '17b4e9b5-d399-4882-980c-e7694eb836c0';
+  const emptySlots = createEmptyDocSlots();
+
+  // Cenário 1: Aluno antigo/atual com 0 documentos anexados
+  const returningNoDocs = filterFilesForEnrollmentSubmission({
+    studentOrigin: 'returning',
+    files: emptySlots,
+    authUid: ownerUid,
+  });
+  assert.equal(returningNoDocs.ok, true);
+  assert.equal(returningNoDocs.filesToProcess.length, 0);
+
+  const returningEmptyArray = filterFilesForEnrollmentSubmission({
+    studentOrigin: 'returning',
+    files: [],
+    authUid: ownerUid,
+  });
+  assert.equal(returningEmptyArray.ok, true);
+  assert.equal(returningEmptyArray.filesToProcess.length, 0);
+
+  // Cenário 2: Aluno antigo/atual com apenas 1 documento anexado voluntariamente
+  const realFile = new File(['%PDF-1.4'], 'vacina_atualizada.pdf', { type: 'application/pdf' });
+  const partialSlots: WizardDocFileState[] = emptySlots.map((slot, idx) =>
+    idx === 2
+      ? {
+          ...slot,
+          file: realFile,
+          fileName: 'vacina_atualizada.pdf',
+          fileSizeKb: 12,
+        }
+      : slot
+  );
+
+  const returningPartial = filterFilesForEnrollmentSubmission({
+    studentOrigin: 'returning',
+    files: partialSlots,
+    authUid: ownerUid,
+  });
+  assert.equal(returningPartial.ok, true);
+  assert.equal(returningPartial.filesToProcess.length, 1);
+  assert.equal(returningPartial.filesToProcess[0].fileName, 'vacina_atualizada.pdf');
+});
+
+test('Teste 13: Cenários 3 e 4 — Aluno novo exige os 3 documentos reais e bloqueia se faltar qualquer anexo', () => {
+  const ownerUid = '17b4e9b5-d399-4882-980c-e7694eb836c0';
+  const emptySlots = createEmptyDocSlots();
+
+  // Cenário 3a: Aluno novo sem nenhum documento -> bloqueado
+  const newNoDocs = filterFilesForEnrollmentSubmission({
+    studentOrigin: 'new',
+    files: emptySlots,
+    authUid: ownerUid,
+  });
+  assert.equal(newNoDocs.ok, false);
+
+  // Cenário 3b: Aluno novo com 2 de 3 documentos -> bloqueado
+  const f1 = new File(['doc1'], 'certidao.pdf', { type: 'application/pdf' });
+  const f2 = new File(['doc2'], 'cpf_resp.png', { type: 'image/png' });
+  const f3 = new File(['doc3'], 'residencia.jpg', { type: 'image/jpeg' });
+
+  const twoOfThree: WizardDocFileState[] = [
+    { ...emptySlots[0], file: f1, fileName: 'certidao.pdf', fileSizeKb: 10 },
+    { ...emptySlots[1], file: f2, fileName: 'cpf_resp.png', fileSizeKb: 10 },
+    emptySlots[2],
+  ];
+  const newMissingOne = filterFilesForEnrollmentSubmission({
+    studentOrigin: 'new',
+    files: twoOfThree,
+    authUid: ownerUid,
+  });
+  assert.equal(newMissingOne.ok, false);
+
+  // Cenário 4: Aluno novo com todos os 3 documentos -> permitido
+  const allThree: WizardDocFileState[] = [
+    twoOfThree[0],
+    twoOfThree[1],
+    { ...emptySlots[2], file: f3, fileName: 'residencia.jpg', fileSizeKb: 10 },
+  ];
+  const newComplete = filterFilesForEnrollmentSubmission({
+    studentOrigin: 'new',
+    files: allThree,
+    authUid: ownerUid,
+  });
+  assert.equal(newComplete.ok, true);
+  assert.equal(newComplete.filesToProcess.length, 3);
+});
+
+test('Teste 14: Autosave preserva studentOrigin e parseEnrollmentStudentOrigin identifica vínculo salvo', async () => {
+  const disk = new PersistentDiskBacking();
+  const idb = createPersistentIndexedDbFactory(disk);
+
+  const form = createEmptyEnrollmentDraftFormData('grade-5a');
+  form.studentName = 'Beatriz Almeida';
+  form.studentBirthDate = '2016-08-19';
+  form.studentOrigin = 'returning';
+  form.contractReadConfirmed = true;
+
+  await saveEnrollmentDraft({
+    authUid: 'uid-returning',
+    wizardOpen: true,
+    currentStep: 6,
+    formData: form,
+    options: { idbFactory: idb, nowMs: 1_700_000_000_000 },
+  });
+
+  const loaded = await loadEnrollmentDraft('uid-returning', {
+    idbFactory: createPersistentIndexedDbFactory(disk),
+    nowMs: 1_700_000_001_000,
+  });
+  assert.equal(loaded.ok, true);
+  assert.equal(loaded.draft?.formData.studentOrigin, 'returning');
+  assert.equal(loaded.draft?.completedSteps.includes(4), true);
+
+  const parsedReturning = parseEnrollmentStudentOrigin({
+    contractChoices: JSON.stringify({ dueDay: 10, studentOrigin: 'returning', isReturningStudent: true }),
+    evidenceSummary: JSON.stringify({ studentOrigin: 'returning', isReturningStudent: true }),
+  });
+  assert.equal(parsedReturning.origin, 'returning');
+  assert.equal(parsedReturning.isReturningStudent, true);
+
+  const parsedNew = parseEnrollmentStudentOrigin({
+    contractChoices: JSON.stringify({ dueDay: 10, studentOrigin: 'new', isReturningStudent: false }),
+  });
+  assert.equal(parsedNew.origin, 'new');
+  assert.equal(parsedNew.isReturningStudent, false);
 });
